@@ -1,0 +1,144 @@
+#root {
+  min-height: 100vh;
+}
+
+.setup-page {
+  width: min(100% - 40px, 1040px);
+  margin: 0 auto;
+  padding: 48px 0;
+}
+
+.setup-header {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 48px;
+}
+
+.brand-mark {
+  display: grid;
+  width: 48px;
+  height: 48px;
+  place-items: center;
+  border-radius: 14px;
+  background: #d7f3e7;
+  color: #17684c;
+  font-size: 15px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+
+.eyebrow {
+  margin: 0 0 8px;
+  color: #55816f;
+  font-size: 11px;
+  font-weight: 750;
+  letter-spacing: 0.14em;
+}
+
+.setup-header h1 {
+  margin: 0;
+  font-size: clamp(18px, 3vw, 22px);
+  letter-spacing: -0.035em;
+}
+
+.welcome-card {
+  padding: clamp(28px, 6vw, 64px);
+  border: 1px solid #e1ebe5;
+  border-radius: 24px;
+  background:
+    radial-gradient(circle at 90% 10%, #def4e9 0, transparent 34%),
+    #fff;
+  box-shadow: 0 18px 60px rgb(22 57 42 / 7%);
+}
+
+.welcome-card h2 {
+  max-width: 650px;
+  margin: 0;
+  font-size: clamp(30px, 6vw, 52px);
+  letter-spacing: -0.055em;
+  line-height: 1.08;
+}
+
+.welcome-card > p:last-child {
+  max-width: 620px;
+  margin: 20px 0 0;
+  color: #68776f;
+  font-size: 16px;
+  line-height: 1.7;
+}
+
+.service-list {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  margin-top: 20px;
+}
+
+.service-card {
+  display: flex;
+  gap: 15px;
+  min-height: 148px;
+  padding: 22px;
+  border: 1px solid #e5ece7;
+  border-radius: 18px;
+  background: #fff;
+}
+
+.service-number {
+  color: #59917a;
+  font-size: 12px;
+  font-weight: 750;
+}
+
+.service-card h3 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.service-card p {
+  margin: 7px 0;
+  color: #65756c;
+  font-size: 13px;
+}
+
+.service-card span {
+  color: #89978f;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.setup-footer {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-top: 28px;
+  color: #738178;
+  font-size: 13px;
+}
+
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #57a982;
+}
+
+@media (max-width: 760px) {
+  .setup-page {
+    width: min(100% - 28px, 560px);
+    padding: 28px 0;
+  }
+
+  .setup-header {
+    margin-bottom: 28px;
+  }
+
+  .service-list {
+    grid-template-columns: 1fr;
+  }
+
+  .service-card {
+    min-height: auto;
+  }
+}
