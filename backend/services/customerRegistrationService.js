@@ -1,8 +1,12 @@
 const Customer = require("../models/Customer");
 const Conversation = require("../models/Conversation");
 const Message = require("../models/Message");
+const Order = require("../models/Order");
 const { normalizeWhatsAppPhone } = require("./phoneNumberService");
 const { sendWhatsAppText } = require("./whatsappService");
+const { extractOrder } = require("./aiServiceClient");
+const { matchExtractedItem } = require("./productMatchingService");
+const { createValidatedOrder } = require("./orderService");
 
 const CONVERSATION_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 const NAME_PROMPT =
@@ -105,12 +109,144 @@ async function attachMessageToConversation(message, customer, conversation) {
   await conversation.save();
 }
 
+function stockResponseQuantity(text, availableStock) {
+  const normalized = String(text || "").trim().toLowerCase();
+  if (["yes", "ok", "okay", "accept", "confirm"].includes(normalized)) {
+    return availableStock;
+  }
+  const match = /^(\d+(?:\.\d+)?)$/.exec(normalized);
+  if (!match) return null;
+  const quantity = Number(match[1]);
+  return quantity > 0 && quantity <= availableStock ? quantity : null;
+}
+
+function findCandidateReply(reply, candidates) {
+  const normalized = String(reply || "").toLowerCase();
+  if (!normalized) return null;
+
+  const byNumber = /^(\d+)[.)\s]/.exec(normalized);
+  if (byNumber) {
+    const index = Number(byNumber[1]) - 1;
+    if (candidates[index]) return candidates[index];
+  }
+
+  const matches = candidates.filter((candidate) => {
+    const name = String(candidate.productName || "").toLowerCase();
+    const packSize =
+      candidate.packSize === null || candidate.packSize === undefined
+        ? ""
+        : String(candidate.packSize).toLowerCase();
+    return name.includes(normalized) || (packSize && normalized.includes(packSize));
+  });
+  return matches.length === 1 ? matches[0] : null;
+}
+
+function parseQuantityReply(text) {
+  const match = /(\d+(?:\.\d+)?)/.exec(String(text || ""));
+  if (!match) return null;
+  const quantity = Number(match[1]);
+  return quantity > 0 ? quantity : null;
+}
+
+function parseUnitReply(text) {
+  const normalized = String(text || "").toLowerCase();
+  const units = ["box", "tin", "bag", "bottle", "pack", "piece", "carton"];
+  return units.find(
+    (unit) => normalized.includes(unit) || normalized.includes(`${unit}s`)
+  ) || null;
+}
+
+async function processMatchedDraftItems({
+  customer,
+  conversation,
+  message,
+  sendText,
+}) {
+  const unresolved = conversation.draftItems.find(
+    (item) =>
+      !item.selectedProductId ||
+      !Number.isFinite(Number(item.quantity)) ||
+      Number(item.quantity) <= 0
+  );
+  if (unresolved) {
+    await sendAndSaveText(
+      customer.whatsappPhone,
+      "Please provide the missing product, quantity, or unit.",
+      customer,
+      conversation,
+      sendText
+    );
+    return;
+  }
+
+  const originalMessage = conversation.originalMessageId
+    ? await Message.findById(conversation.originalMessageId)
+    : message;
+  if (!originalMessage) {
+    throw new Error("The original order message could not be found.");
+  }
+
+  const Product = require("../models/Product");
+  for (let index = 0; index < conversation.draftItems.length; index += 1) {
+    const item = conversation.draftItems[index];
+    const product = await Product.findById(item.selectedProductId);
+    if (!product || product.isActive !== true) {
+      await sendAndSaveText(
+        customer.whatsappPhone,
+        "One of the selected products is no longer available. Please send the order again.",
+        customer,
+        conversation,
+        sendText
+      );
+      return;
+    }
+    const availableStock = product.stock ?? product.stockQuantity ?? 0;
+    if (Number(item.quantity) > availableStock) {
+      conversation.pendingClarification = {
+        kind: "STOCK",
+        itemIndex: index,
+        requestedQuantity: Number(item.quantity),
+        availableStock,
+      };
+      conversation.state = "STOCK_CHECK";
+      await conversation.save();
+      await sendAndSaveText(
+        customer.whatsappPhone,
+        `Only ${availableStock} ${item.unit || product.unit} are currently available. Would you like to order ${availableStock}?`,
+        customer,
+        conversation,
+        sendText
+      );
+      return;
+    }
+  }
+
+  conversation.pendingClarification = null;
+  await conversation.save();
+  const result = await createValidatedOrder({
+    customer,
+    conversation,
+    originalMessage,
+    matchedItems: conversation.draftItems.map((item) => ({
+      selectedProductId: item.selectedProductId,
+      quantity: item.quantity,
+      unit: item.unit,
+      brand: item.brand,
+      packSize: item.packSize,
+    })),
+  });
+  conversation.orderId = result.order._id;
+  await conversation.save();
+  await sendOrderReceipt(result.order, customer, conversation, sendText);
+}
+
 async function sendAndSaveText(
   phoneNumber,
   text,
   customer,
   conversation,
-  sendText
+  sendText,
+  afterSend
 ) {
   const response = await sendText(phoneNumber, text);
   const messageId =
@@ -123,18 +259,27 @@ async function sendAndSaveText(
     throw new Error("WhatsApp API response did not contain a message ID.");
   }
 
+  if (afterSend) {
+    await afterSend(messageId);
+  }
+
   await Message.create({
     messageId,
+    provider: conversation && conversation.provider ? conversation.provider : "META",
     direction: "OUTBOUND",
     recipientPhone: phoneNumber,
     type: "text",
     text,
-    phoneNumberId: process.env.WHATSAPP_PHONE_NUMBER_ID || null,
+    phoneNumberId:
+      conversation && conversation.provider === "TWILIO"
+        ? null
+        : process.env.WHATSAPP_PHONE_NUMBER_ID || null,
     deliveryStatus: "accepted",
     processingStatus: "PROCESSED",
     customerId: customer._id,
     conversationId: conversation ? conversation._id : null,
   });
+  return messageId;
 }
 
 function getCustomerName(message) {
@@ -143,7 +288,134 @@ function getCustomerName(message) {
   }
 
   const name = message.text.trim().replace(/\s+/g, " ");
-  return name.length > 0 && name.length <= 100 ? name : null;
+  const normalized = name.toLowerCase();
+  if (
+    ["hi", "hello", "hey", "ok", "okay", "yes", "no", "thanks"].includes(
+      normalized
+    ) ||
+    /\b(i need|i want|please order|buy|order)\b/i.test(name)
+  ) {
+    return null;
+  }
+  return /^[\p{L}\p{M}][\p{L}\p{M}\s.'’-]{1,99}$/u.test(name)
+    ? name
+    : null;
+}
+
+function isRegistered(customer) {
+  return ["REGISTERED", "COMPLETED"].includes(customer.registrationStatus);
+}
+
+async function ensureRegistrationConfirmation(
+  customer,
+  conversation,
+  sendText
+) {
+  const text = `Thank you, ${customer.name}. Your details are saved; we will continue with your earlier request shortly.`;
+  const alreadySent = await Message.exists({
+    conversationId: conversation._id,
+    direction: "OUTBOUND",
+    text,
+  });
+  if (!alreadySent) {
+    await sendAndSaveText(
+      customer.whatsappPhone,
+      text,
+      customer,
+      conversation,
+      sendText
+    );
+  }
+}
+
+function formatOrderReceipt(order) {
+  const currency = order.currency || "INR";
+  const money = (amount) => `${currency} ${Number(amount).toFixed(2)}`;
+  const lines = [
+    `Order request ${order.orderNumber} received:`,
+    ...order.items.map(
+      (item) =>
+        `- ${item.productName}: ${item.quantity} ${item.unit} x ${money(item.unitPrice)} = ${money(item.subtotal)}`
+    ),
+    `Total: ${money(order.totalAmount)}`,
+  ];
+
+  if (order.status === "ON_HOLD") {
+    if (order.creditValidation?.status === "INSUFFICIENT") {
+      lines.push(
+        `Reason: Total ${money(order.totalAmount)} exceeds available credit ${money(order.creditValidation.availableCredit)}.`
+      );
+    }
+    lines.push(
+      `Status: On hold for review${order.approval?.heldReason ? ` (${order.approval.heldReason})` : ""}. This request is not approved or confirmed.`
+    );
+  } else if (order.status === "NEEDS_CLARIFICATION") {
+    lines.push(
+      "Status: Awaiting stock clarification. This request is not approved or confirmed."
+    );
+  } else {
+    lines.push(
+      "Status: Pending admin approval. This is an order request, not a confirmed order."
+    );
+  }
+  return lines.join("\n");
+}
+
+async function sendOrderReceipt(order, customer, conversation, sendText) {
+  const claimed = await Order.findOneAndUpdate(
+    {
+      _id: order._id,
+      customerReceiptStatus: { $in: ["PENDING", "FAILED"] },
+    },
+    { $set: { customerReceiptStatus: "SENDING" } },
+    { new: true }
+  );
+  if (!claimed) return false;
+
+  let providerAccepted = false;
+  try {
+    await sendAndSaveText(
+      customer.whatsappPhone,
+      formatOrderReceipt(claimed),
+      customer,
+      conversation,
+      sendText,
+      async (messageId) => {
+        providerAccepted = true;
+        const markedSent = await Order.findOneAndUpdate(
+          { _id: claimed._id, customerReceiptStatus: "SENDING" },
+          {
+            $set: {
+              customerReceiptStatus: "SENT",
+              customerReceiptMessageId: messageId,
+            },
+          },
+          { new: true }
+        );
+        if (!markedSent) {
+          throw new Error("Unable to record the order receipt notification.");
+        }
+      }
+    );
+    return true;
+  } catch (error) {
+    if (!providerAccepted) {
+      await Order.updateOne(
+        { _id: claimed._id, customerReceiptStatus: "SENDING" },
+        { $set: { customerReceiptStatus: "FAILED" } }
+      );
+    }
+    throw error;
+  }
+}
+
+function hasOrderText(message) {
+  return (
+    message.type === "text" ||
+    (message.provider === "TWILIO" &&
+      typeof message.text === "string" &&
+      Boolean(message.text.trim()))
+  );
 }
 
 async function handleIncomingCustomerMessage(
@@ -155,9 +427,9 @@ async function handleIncomingCustomerMessage(
     return;
   }
 
-  const { customer, created } = await findOrCreateCustomer(message.senderPhone);
+  const { customer } = await findOrCreateCustomer(message.senderPhone);
   const isCancellation =
-    message.type === "text" &&
+    hasOrderText(message) &&
     typeof message.text === "string" &&
     message.text.trim().toLowerCase() === "cancel";
 
@@ -212,9 +484,33 @@ async function handleIncomingCustomerMessage(
     message,
     activeConversationExpired
   );
+  if (message.provider === "TWILIO") {
+    conversation.provider = "TWILIO";
+    await conversation.save();
+  }
   await attachMessageToConversation(message, customer, conversation);
 
-  if (customer.registrationStatus === "REGISTERED") {
+  if (isRegistered(customer)) {
+    if (
+      conversation.registrationCompletionMessageId &&
+      String(conversation.registrationCompletionMessageId) ===
+        String(message._id)
+    ) {
+      await ensureRegistrationConfirmation(
+        customer,
+        conversation,
+        sendText
+      );
+      const originalMessage = conversation.originalMessageId
+        ? await Message.findById(conversation.originalMessageId)
+        : null;
+      if (!originalMessage) {
+        throw new Error("The original order message could not be found.");
+      }
+      await handleIncomingCustomerMessage(originalMessage, sendText);
+      return;
+    }
+
     if (expired) {
       await sendAndSaveText(
         customer.whatsappPhone,
@@ -224,37 +520,354 @@ async function handleIncomingCustomerMessage(
         sendText
       );
     }
+
+    if (
+      conversation.originalMessageId &&
+      String(conversation.originalMessageId) === String(message._id)
+    ) {
+      const existingOrder = await Order.findOne({
+        conversationId: conversation._id,
+        originalMessageId: message._id,
+      });
+      if (existingOrder) {
+        await sendOrderReceipt(
+          existingOrder,
+          customer,
+          conversation,
+          sendText
+        );
+        return;
+      }
+    }
+
+    if (
+      conversation.pendingClarification &&
+      hasOrderText(message) &&
+      typeof message.text === "string"
+    ) {
+      const pending = conversation.pendingClarification;
+      if (pending.kind === "QUANTITY") {
+        const itemIndex =
+          Number.isInteger(pending.itemIndex) ? pending.itemIndex : 0;
+        const quantity = parseQuantityReply(message.text);
+        const unit = parseUnitReply(message.text);
+        if (quantity === null) {
+          await sendAndSaveText(
+            customer.whatsappPhone,
+            "Please reply with the quantity, for example 10 boxes.",
+            customer,
+            conversation,
+            sendText
+          );
+          return;
+        }
+        if (!conversation.draftItems[itemIndex].unit && !unit) {
+          await sendAndSaveText(
+            customer.whatsappPhone,
+            "Please also specify the unit, for example box, tin, bag, or piece.",
+            customer,
+            conversation,
+            sendText
+          );
+          return;
+        }
+        conversation.draftItems[itemIndex].quantity = quantity;
+        if (unit) conversation.draftItems[itemIndex].unit = unit;
+        conversation.pendingClarification = null;
+        conversation.state = "EXTRACTING_ORDER";
+
+        for (let index = 0; index < conversation.draftItems.length; index += 1) {
+          const draftItem = conversation.draftItems[index];
+          if (draftItem.selectedProductId) continue;
+          const match = await matchExtractedItem(draftItem);
+          draftItem.candidates = match.candidates || [];
+          draftItem.candidateProductIds = (
+            match.candidates || []
+          ).map((candidate) => candidate.productId);
+          if (match.status === "AMBIGUOUS") {
+            conversation.pendingClarification = {
+              kind: "PRODUCT_VARIANT",
+              itemIndex: index,
+              candidates: match.candidates,
+            };
+            conversation.state = "PRODUCT_CLARIFICATION";
+            await conversation.save();
+            const choices = match.candidates
+              .map(
+                (candidate, candidateIndex) =>
+                  `${candidateIndex + 1}. ${candidate.productName}`
+              )
+              .join("\n");
+            await sendAndSaveText(
+              customer.whatsappPhone,
+              `Which ${draftItem.requestedName} do you need?\n${choices}`,
+              customer,
+              conversation,
+              sendText
+            );
+            return;
+          }
+          if (match.status === "MATCHED") {
+            draftItem.selectedProductId = match.selectedProductId;
+            draftItem.matchScore =
+              match.candidates[0] ? match.candidates[0].score : null;
+          }
+        }
+        await conversation.save();
+        await processMatchedDraftItems({
+          customer,
+          conversation,
+          message,
+          sendText,
+        });
+        return;
+      }
+
+      if (pending.kind === "PRODUCT_VARIANT") {
+        const candidate = findCandidateReply(
+          message.text,
+          pending.candidates || []
+        );
+        if (!candidate) {
+          await sendAndSaveText(
+            customer.whatsappPhone,
+            "Please choose one of the listed product variants.",
+            customer,
+            conversation,
+            sendText
+          );
+          return;
+        }
+        const itemIndex =
+          Number.isInteger(pending.itemIndex) ? pending.itemIndex : 0;
+        conversation.draftItems[itemIndex].selectedProductId =
+          candidate.productId;
+        conversation.pendingClarification = null;
+        conversation.state = "EXTRACTING_ORDER";
+        await conversation.save();
+        await processMatchedDraftItems({
+          customer,
+          conversation,
+          message,
+          sendText,
+        });
+        return;
+      }
+
+      if (pending.kind === "STOCK") {
+        const acceptedQuantity = stockResponseQuantity(
+          message.text,
+          pending.availableStock
+        );
+        if (acceptedQuantity === null) {
+          await sendAndSaveText(
+            customer.whatsappPhone,
+            "Please reply yes to accept the available quantity or provide a smaller quantity.",
+            customer,
+            conversation,
+            sendText
+          );
+          return;
+        }
+        const itemIndex =
+          Number.isInteger(pending.itemIndex) ? pending.itemIndex : 0;
+        conversation.draftItems[itemIndex].quantity = acceptedQuantity;
+        conversation.pendingClarification = null;
+        await conversation.save();
+        await processMatchedDraftItems({
+          customer,
+          conversation,
+          message,
+          sendText,
+        });
+        return;
+      }
+    }
+
+    if (hasOrderText(message) && typeof message.text === "string") {
+      try {
+        const extraction = await extractOrder(message.text);
+        if (
+          extraction.intent !== "PLACE_ORDER" ||
+          extraction.items.length === 0
+        ) {
+          await sendAndSaveText(
+            customer.whatsappPhone,
+            "Please send the product names and quantities you would like to order.",
+            customer,
+            conversation,
+            sendText
+          );
+          return;
+        }
+        conversation.draftItems = extraction.items.map((item) => ({
+          requestedName: item.requestedName,
+          brand: item.brand || null,
+          quantity: item.quantity,
+          unit: item.unit,
+          candidateProductIds: [],
+          selectedProductId: null,
+          matchScore: null,
+          candidates: [],
+          packSize: item.packSize ?? null,
+        }));
+
+        if (extraction.needsClarification) {
+          const missing = extraction.items.find(
+            (item) =>
+              item.quantity === null ||
+              item.quantity === undefined ||
+              !item.requestedName
+          );
+          if (missing) {
+            conversation.state = "PRODUCT_CLARIFICATION";
+            conversation.pendingClarification = {
+              kind: "QUANTITY",
+              itemIndex: extraction.items.indexOf(missing),
+              candidates: [],
+            };
+            conversation.clarificationPrompt =
+              "Please provide the missing product name, quantity, or unit.";
+            await conversation.save();
+            await sendAndSaveText(
+              customer.whatsappPhone,
+              "Please provide the missing product name, quantity, or unit.",
+              customer,
+              conversation,
+              sendText
+            );
+            return;
+          }
+        }
+
+        for (let index = 0; index < conversation.draftItems.length; index += 1) {
+          const draftItem = conversation.draftItems[index];
+          const match = await matchExtractedItem(draftItem);
+          draftItem.candidates = match.candidates || [];
+          draftItem.candidateProductIds = (
+            match.candidates || []
+          ).map((candidate) => candidate.productId);
+
+          if (match.status === "NO_MATCH") {
+            conversation.state = "PRODUCT_CLARIFICATION";
+            conversation.pendingClarification = {
+              kind: "PRODUCT_VARIANT",
+              itemIndex: index,
+              candidates: [],
+            };
+            await conversation.save();
+            await sendAndSaveText(
+              customer.whatsappPhone,
+              `I could not find a catalogue product for "${draftItem.requestedName}". Please provide a more specific product name or brand.`,
+              customer,
+              conversation,
+              sendText
+            );
+            return;
+          }
+
+          if (match.status === "AMBIGUOUS") {
+            conversation.state = "PRODUCT_CLARIFICATION";
+            conversation.pendingClarification = {
+              kind: "PRODUCT_VARIANT",
+              itemIndex: index,
+              candidates: match.candidates,
+            };
+            await conversation.save();
+            const choices = match.candidates
+              .map(
+                (candidate, candidateIndex) =>
+                  `${candidateIndex + 1}. ${candidate.productName}`
+              )
+              .join("\n");
+            await sendAndSaveText(
+              customer.whatsappPhone,
+              `Which ${draftItem.requestedName} do you need?\n${choices}`,
+              customer,
+              conversation,
+              sendText
+            );
+            return;
+          }
+
+          draftItem.selectedProductId = match.selectedProductId;
+          draftItem.matchScore =
+            match.candidates[0] ? match.candidates[0].score : null;
+          if (!draftItem.unit && match.candidates[0]) {
+            draftItem.unit = match.candidates[0].unit;
+          }
+          if (
+            !match.candidates[0] ||
+            match.candidates[0].productId.toString() !==
+              match.selectedProductId.toString()
+          ) {
+            throw new Error("Matched product candidate is inconsistent.");
+          }
+        }
+
+        await conversation.save();
+        await processMatchedDraftItems({
+          customer,
+          conversation,
+          message,
+          sendText,
+        });
+      } catch (error) {
+        console.error("WhatsApp order pipeline failed:", {
+          messageId: message.messageId,
+          error: error instanceof Error ? error.name : "UnknownError",
+        });
+        throw error;
+      }
+    }
     return;
   }
 
   const isOriginalRequest =
     String(conversation.originalMessageId) === String(message._id);
   if (
-    !created &&
-    customer.currentStep === "WAITING_FOR_NAME" &&
+    ["ASK_NAME", "WAITING_FOR_NAME"].includes(customer.currentStep) &&
     !isOriginalRequest
   ) {
     const customerName = getCustomerName(message);
-    if (customerName) {
+    if (!customerName) {
       await sendAndSaveText(
         customer.whatsappPhone,
-        `Thank you, ${customerName}. Your details are saved; we will continue with your earlier request shortly.`,
+        "Please reply with a valid name using letters, spaces, apostrophes, or hyphens.",
         customer,
         conversation,
         sendText
       );
-
-      customer.name = customerName;
-      customer.registrationStatus = "REGISTERED";
-      customer.currentStep = "READY";
-      await customer.save();
-      conversation.state = "EXTRACTING_ORDER";
-      await conversation.save();
       return;
     }
+
+    customer.name = customerName;
+    customer.registrationStatus = "COMPLETED";
+    customer.currentStep = "NORMAL";
+    await customer.save();
+    conversation.registrationCompletionMessageId = message._id;
+    conversation.state = "EXTRACTING_ORDER";
+    await conversation.save();
+    await ensureRegistrationConfirmation(
+      customer,
+      conversation,
+      sendText
+    );
+
+    const originalMessage = conversation.originalMessageId
+      ? await Message.findById(conversation.originalMessageId)
+      : null;
+    if (!originalMessage || String(originalMessage._id) === String(message._id)) {
+      throw new Error("The original order message could not be found.");
+    }
+    await handleIncomingCustomerMessage(originalMessage, sendText);
+    return;
   }
 
-  if (isOriginalRequest && customer.currentStep === "WAITING_FOR_NAME") {
+  if (
+    isOriginalRequest &&
+    ["ASK_NAME", "WAITING_FOR_NAME"].includes(customer.currentStep)
+  ) {
     const promptAlreadySent = await Message.exists({
       conversationId: conversation._id,
       direction: "OUTBOUND",
@@ -265,7 +878,7 @@ async function handleIncomingCustomerMessage(
     }
   }
 
-  customer.currentStep = "WAITING_FOR_NAME";
+  customer.currentStep = "ASK_NAME";
   await customer.save();
   conversation.state = "WAITING_FOR_NAME";
   await conversation.save();
@@ -278,4 +891,4 @@ async function handleIncomingCustomerMessage(
   );
 }
 
-module.exports = { handleIncomingCustomerMessage };
+module.exports = { handleIncomingCustomerMessage, hasOrderText };

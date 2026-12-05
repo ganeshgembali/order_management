@@ -6,6 +6,11 @@ const draftItemSchema = new mongoose.Schema(
       type: String,
       trim: true,
     },
+    brand: {
+      type: String,
+      trim: true,
+      default: null,
+    },
     quantity: {
       type: Number,
       min: 0,
@@ -25,12 +30,39 @@ const draftItemSchema = new mongoose.Schema(
       ref: "Product",
       default: null,
     },
+    matchScore: {
+      type: Number,
+      default: null,
+    },
+    candidates: [
+      {
+        productId: {
+          type: mongoose.Schema.Types.ObjectId,
+          ref: "Product",
+        },
+        productName: String,
+        score: Number,
+        price: Number,
+        stock: Number,
+        unit: String,
+        packSize: Number,
+      },
+    ],
+    packSize: {
+      type: Number,
+      default: null,
+    },
   },
   { _id: false }
 );
 
 const conversationSchema = new mongoose.Schema(
   {
+    provider: {
+      type: String,
+      enum: ["META", "TWILIO"],
+      default: "META",
+    },
     customerId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Customer",
@@ -68,12 +100,51 @@ const conversationSchema = new mongoose.Schema(
       ref: "Message",
       default: null,
     },
+    registrationCompletionMessageId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Message",
+      default: null,
+    },
     draftItems: {
       type: [draftItemSchema],
       default: [],
     },
     clarificationPrompt: {
       type: String,
+      default: null,
+    },
+    pendingClarification: {
+      type: {
+        kind: {
+          type: String,
+          enum: ["PRODUCT_VARIANT", "UNIT", "QUANTITY", "STOCK", null],
+          default: null,
+        },
+        itemIndex: {
+          type: Number,
+          default: null,
+        },
+        candidates: [
+          {
+            productId: {
+              type: mongoose.Schema.Types.ObjectId,
+              ref: "Product",
+            },
+            productName: String,
+            score: Number,
+            packSize: Number,
+            unit: String,
+          },
+        ],
+        requestedQuantity: {
+          type: Number,
+          default: null,
+        },
+        availableStock: {
+          type: Number,
+          default: null,
+        },
+      },
       default: null,
     },
     orderId: {

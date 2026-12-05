@@ -38,6 +38,11 @@ const orderItemSchema = new mongoose.Schema(
 
 const orderSchema = new mongoose.Schema(
   {
+    source: {
+      type: String,
+      enum: ["WHATSAPP", "ADMIN"],
+      default: "WHATSAPP",
+    },
     orderNumber: {
       type: String,
       required: true,
@@ -59,6 +64,32 @@ const orderSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: "Message",
       required: true,
+    },
+    stockValidation: {
+      status: {
+        type: String,
+        enum: ["NOT_CHECKED", "AVAILABLE", "INSUFFICIENT", "FAILED"],
+        default: "NOT_CHECKED",
+      },
+      details: {
+        type: mongoose.Schema.Types.Mixed,
+        default: null,
+      },
+    },
+    creditValidation: {
+      status: {
+        type: String,
+        enum: ["NOT_CHECKED", "AVAILABLE", "INSUFFICIENT", "FAILED"],
+        default: "NOT_CHECKED",
+      },
+      availableCredit: {
+        type: Number,
+        default: null,
+      },
+      details: {
+        type: mongoose.Schema.Types.Mixed,
+        default: null,
+      },
     },
     items: {
       type: [orderItemSchema],
@@ -113,9 +144,50 @@ const orderSchema = new mongoose.Schema(
         type: String,
         default: null,
       },
+      heldReason: {
+        type: String,
+        default: null,
+      },
+      heldAt: {
+        type: Date,
+        default: null,
+      },
+    },
+    customerReceiptStatus: {
+      type: String,
+      enum: ["PENDING", "SENDING", "SENT", "FAILED"],
+      default: "PENDING",
+    },
+    customerReceiptMessageId: {
+      type: String,
+      default: null,
+    },
+    approvalNotificationStatus: {
+      type: String,
+      enum: ["PENDING", "SENDING", "SENT", "FAILED"],
+      default: "PENDING",
+    },
+    approvalNotificationMessageId: {
+      type: String,
+      default: null,
+    },
+    rejectionNotificationStatus: {
+      type: String,
+      enum: ["PENDING", "SENDING", "SENT", "FAILED"],
+      default: "PENDING",
+    },
+    rejectionNotificationMessageId: {
+      type: String,
+      default: null,
     },
   },
   { timestamps: true, collection: "orders" }
+);
+
+orderSchema.index({ status: 1, createdAt: -1 });
+orderSchema.index(
+  { originalMessageId: 1, conversationId: 1 },
+  { unique: true, name: "one_order_per_source" }
 );
 
 module.exports = mongoose.models.Order || mongoose.model("Order", orderSchema);

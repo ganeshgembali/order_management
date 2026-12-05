@@ -20,12 +20,12 @@ const customerSchema = new mongoose.Schema(
     },
     registrationStatus: {
       type: String,
-      enum: ["PENDING", "REGISTERED"],
+      enum: ["PENDING", "REGISTERED", "COMPLETED"],
       default: "PENDING",
     },
     currentStep: {
       type: String,
-      enum: ["ASK_NAME", "WAITING_FOR_NAME", "READY"],
+      enum: ["ASK_NAME", "WAITING_FOR_NAME", "READY", "NORMAL"],
       default: "ASK_NAME",
     },
     preferredLanguage: {

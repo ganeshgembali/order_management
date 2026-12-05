@@ -94,6 +94,27 @@ async function parseAndLogMessage(value, phoneNumberId) {
 
   if (Array.isArray(value.statuses)) {
     for (const status of value.statuses) {
+      if (
+        typeof status.id === "string" &&
+        ["sent", "delivered", "read", "failed"].includes(status.status)
+      ) {
+        await Message.findOneAndUpdate(
+          { messageId: status.id },
+          {
+            $set: {
+              deliveryStatus: status.status,
+              recipientPhone:
+                typeof status.recipient_id === "string"
+                  ? `+${status.recipient_id}`
+                  : undefined,
+              providerTimestamp:
+                typeof status.timestamp === "string"
+                  ? status.timestamp
+                  : undefined,
+            },
+          }
+        );
+      }
       console.log("WhatsApp status notification:", {
         phoneNumberId,
         messageId: status.id || null,

@@ -9,6 +9,13 @@ const productSchema = new mongoose.Schema(
       sparse: true,
       unique: true,
     },
+    productCode: {
+      type: String,
+      trim: true,
+      uppercase: true,
+      sparse: true,
+      unique: true,
+    },
     name: {
       type: String,
       required: true,
@@ -17,6 +24,20 @@ const productSchema = new mongoose.Schema(
     aliases: {
       type: [String],
       default: [],
+    },
+    multilingualAliases: {
+      type: [String],
+      default: [],
+    },
+    brand: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+    category: {
+      type: String,
+      default: "",
+      trim: true,
     },
     description: {
       type: String,
@@ -43,6 +64,11 @@ const productSchema = new mongoose.Schema(
       min: 0,
       required: true,
     },
+    price: {
+      type: Number,
+      min: 0,
+      default: null,
+    },
     currency: {
       type: String,
       default: "INR",
@@ -55,6 +81,31 @@ const productSchema = new mongoose.Schema(
       required: true,
       default: 0,
     },
+    stock: {
+      type: Number,
+      min: 0,
+      default: null,
+    },
+    reorderLevel: {
+      type: Number,
+      min: 0,
+      default: 0,
+    },
+    embedding: {
+      type: [Number],
+      default: null,
+      select: false,
+    },
+    embeddingUpdatedAt: {
+      type: Date,
+      default: null,
+    },
+    searchableText: {
+      type: String,
+      default: "",
+      trim: true,
+      select: false,
+    },
     isActive: {
       type: Boolean,
       default: true,
@@ -65,6 +116,7 @@ const productSchema = new mongoose.Schema(
 
 productSchema.index({ name: 1 });
 productSchema.index({ aliases: 1 });
+productSchema.index({ brand: 1, category: 1 });
 
 module.exports =
   mongoose.models.Product || mongoose.model("Product", productSchema);

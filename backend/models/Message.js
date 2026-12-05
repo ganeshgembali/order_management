@@ -2,6 +2,12 @@ const mongoose = require("mongoose");
 
 const messageSchema = new mongoose.Schema(
   {
+    provider: {
+      type: String,
+      enum: ["META", "TWILIO"],
+      default: "META",
+      index: true,
+    },
     messageId: {
       type: String,
       required: true,
@@ -50,6 +56,17 @@ const messageSchema = new mongoose.Schema(
     sha256: {
       type: String,
       default: null,
+    },
+    mediaAttachments: {
+      type: [
+        {
+          providerMediaId: { type: String, default: null },
+          contentType: { type: String, default: null },
+          fileSize: { type: Number, min: 0, default: null },
+          downloadedAt: { type: Date, default: null },
+        },
+      ],
+      default: [],
     },
     isVoice: {
       type: Boolean,
