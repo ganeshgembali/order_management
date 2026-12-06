@@ -7,6 +7,10 @@ function App() {
   const [token, setToken] = useState(
     () => sessionStorage.getItem("adminApiToken") || ""
   );
+  const [apiToken, setApiToken] = useState(
+    () => sessionStorage.getItem("adminApiToken") || ""
+  );
+  const [authAttempt, setAuthAttempt] = useState(0);
   const [tab, setTab] = useState("dashboard");
   const [dashboard, setDashboard] = useState(null);
   const [products, setProducts] = useState([]);
@@ -29,7 +33,7 @@ function App() {
   function headers() {
     return {
       "Content-Type": "application/json",
-      Authorization: `Bearer ${token}`,
+      Authorization: `Bearer ${apiToken}`,
     };
   }
 
@@ -67,13 +71,16 @@ function App() {
   }
 
   useEffect(() => {
-    if (token) loadDashboard();
-  }, [token]);
+    if (apiToken) loadDashboard();
+  }, [apiToken, authAttempt]);
 
   function saveToken(event) {
     event.preventDefault();
-    sessionStorage.setItem("adminApiToken", token);
-    loadDashboard();
+    const submittedToken = token.trim();
+    sessionStorage.setItem("adminApiToken", submittedToken);
+    setToken(submittedToken);
+    setApiToken(submittedToken);
+    setAuthAttempt((attempt) => attempt + 1);
   }
 
   async function createProduct(event) {
@@ -180,7 +187,7 @@ function App() {
     }
   }
 
-  if (!token) {
+  if (!apiToken) {
     return (
       <main className="login-page">
         <form className="login-card" onSubmit={saveToken}>
@@ -191,7 +198,10 @@ function App() {
             <input
               type="password"
               value={token}
-              onChange={(event) => setToken(event.target.value)}
+              onChange={(event) => {
+                setToken(event.target.value);
+                setError("");
+              }}
               required
             />
           </label>
@@ -222,6 +232,8 @@ function App() {
           onClick={() => {
             sessionStorage.removeItem("adminApiToken");
             setToken("");
+            setApiToken("");
+            setError("");
           }}
         >
           Sign out

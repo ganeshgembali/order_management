@@ -21,6 +21,7 @@ class SIEServiceTests(unittest.TestCase):
             model="Qwen/Qwen3.8-27B-FP8",
             messages=[{"role": "user", "content": "Say ready"}],
             max_completion_tokens=256,
+            read_timeout_s=25,
         )
 
     @patch.dict(os.environ, {"SIE_EMBEDDING_MODEL": "BAAI/bge-m3"})
@@ -52,6 +53,30 @@ class SIEServiceTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "SIE_BASE_URL"):
                 get_sie_client()
         get_sie_client.cache_clear()
+
+    @patch.dict(
+        os.environ,
+        {
+            "SIE_BASE_URL": "https://sie.example.test",
+            "SIE_API_KEY": "test-key",
+            "SIE_TIMEOUT_SECONDS": "12",
+        },
+        clear=True,
+    )
+    @patch("sie_service.SIEClient")
+    def test_client_uses_bounded_configured_timeouts(self, client):
+        get_sie_client.cache_clear()
+        try:
+            get_sie_client()
+            client.assert_called_once_with(
+                base_url="https://sie.example.test",
+                api_key="test-key",
+                timeout_s=12,
+                connect_timeout_s=5,
+                read_timeout_s=12,
+            )
+        finally:
+            get_sie_client.cache_clear()
 
 
 if __name__ == "__main__":

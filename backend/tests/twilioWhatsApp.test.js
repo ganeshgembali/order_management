@@ -12,6 +12,7 @@ const { downloadTwilioMedia } = require("../services/twilioMediaService");
 const {
   sendTwilioWhatsAppText,
 } = require("../services/twilioWhatsAppService");
+const { withProcessingStage } = require("../utils/errorDiagnostics");
 const { hasOrderText } = require("../services/customerRegistrationService");
 
 const originalEnv = {};
@@ -21,6 +22,9 @@ const testEnv = {
   TWILIO_WHATSAPP_FROM: "whatsapp:+14155238886",
   TWILIO_WEBHOOK_PUBLIC_URL:
     "https://example.ngrok-free.app/webhooks/twilio/whatsapp",
+  TWILIO_SANDBOX_TEST_MODE: "1",
+  TWILIO_SANDBOX_EXPECTED_FROM: "whatsapp:+14155238886",
+  TWILIO_SANDBOX_ALLOWED_TO: "+15551234567",
 };
 
 before(() => {
@@ -47,6 +51,23 @@ function sampleForm(overrides = {}) {
     NumMedia: "0",
     ...overrides,
   };
+}
+
+async function withEnvOverrides(overrides, callback) {
+  const previous = {};
+  for (const [key, value] of Object.entries(overrides)) {
+    previous[key] = process.env[key];
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  try {
+    return await callback();
+  } finally {
+    for (const key of Object.keys(overrides)) {
+      if (previous[key] === undefined) delete process.env[key];
+      else process.env[key] = previous[key];
+    }
+  }
 }
 
 test("parses Twilio form-encoded inbound text and addresses", () => {
@@ -347,6 +368,61 @@ test("webhook handler returns valid TwiML and rejects invalid signatures", async
   );
 });
 
+test("webhook failure logs the stage and SID without message or phone", async () => {
+  const body = sampleForm({
+    Body: "Do not log this private message",
+    MessageSid: "SM-CORRELATION-123",
+  });
+  const request = {
+    body,
+    get: (name) =>
+      name.toLowerCase() === "x-twilio-signature" ? "test-signature" : null,
+  };
+  const cause = Object.assign(new Error("network request failed"), {
+    code: "ECONNREFUSED",
+  });
+  const original = new Error("AI service connection failure", { cause });
+  const stagedError = await withProcessingStage("intent_extraction", async () => {
+    throw original;
+  }).catch((error) => error);
+  const logs = [];
+  const originalError = console.error;
+  console.error = (...args) => logs.push(args);
+  const response = {
+    statusCode: null,
+    status(code) {
+      this.statusCode = code;
+      return this;
+    },
+    type() {
+      return this;
+    },
+    send(value) {
+      this.body = value;
+      return this;
+    },
+  };
+  try {
+    await createTwilioWebhookHandler({
+      validateSignature: () => true,
+      processMessage: async () => {
+        throw stagedError;
+      },
+    })(request, response);
+  } finally {
+    console.error = originalError;
+  }
+
+  assert.equal(response.statusCode, 503);
+  assert.equal(logs[0][1].stage, "intent_extraction");
+  assert.equal(logs[0][1].messageId, "SM-CORRELATION-123");
+  assert.equal(logs[0][1].error.cause.code, "ECONNREFUSED");
+  assert.doesNotMatch(
+    JSON.stringify(logs),
+    /Do not log this private message|\+15551234567|twilio-test-auth-token/
+  );
+});
+
 test("Twilio outbound uses the SDK message API with WhatsApp addresses", async () => {
   let payload;
   const client = {
@@ -370,4 +446,166 @@ test("Twilio outbound uses the SDK message API with WhatsApp addresses", async (
     body: "Test message",
   });
   assert.equal(result.sid, "SM-OUTBOUND");
+});
+
+test("Twilio outbound preserves provider errors as the original cause", async () => {
+  const providerError = Object.assign(
+    new Error("provider rejected test recipient +15551234567"),
+    { code: 63016 }
+  );
+  const client = {
+    messages: {
+      create: async () => {
+        throw providerError;
+      },
+    },
+  };
+
+  await assert.rejects(
+    sendTwilioWhatsAppText("+15551234567", "Test message", client),
+    (error) =>
+      error.message === "Twilio WhatsApp message request failed (Twilio 63016)." &&
+      error.cause === providerError
+  );
+});
+
+test("Sandbox outbound blocks messages when explicit test mode is missing", async () => {
+  let sendCalls = 0;
+  const client = {
+    messages: {
+      create: async () => {
+        sendCalls += 1;
+        return { sid: "SM-UNEXPECTED" };
+      },
+    },
+  };
+
+  await withEnvOverrides(
+    { TWILIO_SANDBOX_TEST_MODE: undefined },
+    async () => {
+      await assert.rejects(
+        sendTwilioWhatsAppText("+15551234567", "Manual test", client),
+        /TWILIO_SANDBOX_TEST_MODE=1/
+      );
+    }
+  );
+  assert.equal(sendCalls, 0);
+});
+
+test("Sandbox outbound blocks messages when the allowlist is missing", async () => {
+  let sendCalls = 0;
+  const client = {
+    messages: {
+      create: async () => {
+        sendCalls += 1;
+        return { sid: "SM-UNEXPECTED" };
+      },
+    },
+  };
+
+  await withEnvOverrides(
+    { TWILIO_SANDBOX_ALLOWED_TO: undefined },
+    async () => {
+      await assert.rejects(
+        sendTwilioWhatsAppText("+15551234567", "Manual test", client),
+        /TWILIO_SANDBOX_ALLOWED_TO/
+      );
+    }
+  );
+  assert.equal(sendCalls, 0);
+});
+
+test("Sandbox outbound blocks messages when the expected sender is missing", async () => {
+  let sendCalls = 0;
+  const client = {
+    messages: {
+      create: async () => {
+        sendCalls += 1;
+        return { sid: "SM-UNEXPECTED" };
+      },
+    },
+  };
+
+  await withEnvOverrides(
+    { TWILIO_SANDBOX_EXPECTED_FROM: undefined },
+    async () => {
+      await assert.rejects(
+        sendTwilioWhatsAppText("+15551234567", "Manual test", client),
+        /TWILIO_SANDBOX_EXPECTED_FROM/
+      );
+    }
+  );
+  assert.equal(sendCalls, 0);
+});
+
+test("Sandbox outbound blocks an incorrectly configured sender", async () => {
+  let sendCalls = 0;
+  const client = {
+    messages: {
+      create: async () => {
+        sendCalls += 1;
+        return { sid: "SM-UNEXPECTED" };
+      },
+    },
+  };
+
+  await withEnvOverrides(
+    { TWILIO_WHATSAPP_FROM: "whatsapp:+15005550006" },
+    async () => {
+      await assert.rejects(
+        sendTwilioWhatsAppText("+15551234567", "Manual test", client),
+        /does not match the expected Sandbox sender/
+      );
+    }
+  );
+  assert.equal(sendCalls, 0);
+});
+
+test("Sandbox outbound blocks recipients outside the explicit allowlist", async () => {
+  let sendCalls = 0;
+  const client = {
+    messages: {
+      create: async () => {
+        sendCalls += 1;
+        return { sid: "SM-UNEXPECTED" };
+      },
+    },
+  };
+
+  await assert.rejects(
+    sendTwilioWhatsAppText("+15557654321", "Manual test", client),
+    /not included in TWILIO_SANDBOX_ALLOWED_TO/
+  );
+  assert.equal(sendCalls, 0);
+});
+
+test("Sandbox mode does not change sending through a non-Sandbox production sender", async () => {
+  let payload;
+  const client = {
+    messages: {
+      create: async (message) => {
+        payload = message;
+        return { sid: "SM-PRODUCTION-MOCK", status: "queued" };
+      },
+    },
+  };
+
+  await withEnvOverrides(
+    {
+      TWILIO_WHATSAPP_FROM: "whatsapp:+15005550006",
+      TWILIO_SANDBOX_TEST_MODE: undefined,
+      TWILIO_SANDBOX_EXPECTED_FROM: undefined,
+      TWILIO_SANDBOX_ALLOWED_TO: undefined,
+    },
+    async () => {
+      await sendTwilioWhatsAppText(
+        "+15551234567",
+        "Mocked production sender",
+        client
+      );
+    }
+  );
+
+  assert.equal(payload.from, "whatsapp:+15005550006");
+  assert.equal(payload.to, "whatsapp:+15551234567");
 });

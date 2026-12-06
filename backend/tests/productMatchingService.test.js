@@ -8,6 +8,7 @@ const {
   unitsMatch,
   exactNameScore,
   matchesProductConstraints,
+  matchExtractedItem,
 } = require("../services/productMatchingService");
 
 test("exact product matching recognizes names and aliases", () => {
@@ -100,4 +101,99 @@ test("cosine similarity ranks identical vectors above unrelated vectors", () => 
 
   assert.ok(Math.abs(identical - 1) < 1e-12);
   assert.ok(Math.abs(unrelated) < 1e-12);
+});
+
+test("LLM reranking only receives eligible catalogue products and revalidates its selection", async () => {
+  const valid = {
+    _id: "valid-product-id",
+    isActive: true,
+    name: "Brand Noodle 12-Pack",
+    productCode: "NOODLE-12",
+    brand: "Brand",
+    packSize: 12,
+    unit: "box",
+    embeddingStatus: "READY",
+    embedding: Array(1024).fill(1),
+    price: 10,
+    stock: 5,
+    aliases: [],
+  };
+  const products = [
+    valid,
+    { ...valid, _id: "wrong-brand", brand: "Other" },
+    { ...valid, _id: "wrong-unit", unit: "tin" },
+    { ...valid, _id: "wrong-pack", packSize: 24 },
+  ];
+  let selectedFilter;
+  const ProductModel = {
+    find: () => ({ select: async () => products }),
+    findOne: (filter) => {
+      selectedFilter = filter;
+      return { select: async () => valid };
+    },
+  };
+  let rerankedIds;
+
+  const result = await matchExtractedItem(
+    {
+      requestedName: "spicy noodle block",
+      brand: "Brand",
+      packSize: 12,
+      unit: "box",
+      intent: "PLACE_ORDER",
+    },
+    {
+      Product: ProductModel,
+      embed: async () => ({ embedding: Array(1024).fill(1) }),
+      rerankProducts: async (request) => {
+        rerankedIds = request.candidates.map((candidate) => candidate.productId);
+        return {
+          selectedProductId: "valid-product-id",
+          confidence: 0.94,
+          ambiguous: false,
+          reason: "Brand and pack match",
+        };
+      },
+    }
+  );
+
+  assert.deepEqual(rerankedIds, ["valid-product-id"]);
+  assert.deepEqual(selectedFilter, {
+    _id: "valid-product-id",
+    isActive: true,
+  });
+  assert.equal(result.status, "MATCHED");
+  assert.equal(String(result.selectedProductId), "valid-product-id");
+});
+
+test("product matcher falls back to safe deterministic retrieval when reranking fails", async () => {
+  const product = {
+    _id: "fallback-product",
+    isActive: true,
+    name: "Long grain rice bag",
+    productCode: "RICE-25",
+    brand: "Farm",
+    packSize: 25,
+    unit: "bag",
+    embeddingStatus: "READY",
+    embedding: Array(1024).fill(1),
+    price: 100,
+    stock: 20,
+    aliases: [],
+  };
+  const result = await matchExtractedItem(
+    { requestedName: "long grain staple", unit: "bag" },
+    {
+      Product: {
+        find: () => ({ select: async () => [product] }),
+      },
+      embed: async () => ({ embedding: Array(1024).fill(1) }),
+      rerankProducts: async () => {
+        throw new Error("model unavailable");
+      },
+    }
+  );
+
+  assert.equal(result.status, "MATCHED");
+  assert.equal(String(result.selectedProductId), "fallback-product");
 });

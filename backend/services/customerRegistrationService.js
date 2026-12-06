@@ -4,9 +4,23 @@ const Message = require("../models/Message");
 const Order = require("../models/Order");
 const { normalizeWhatsAppPhone } = require("./phoneNumberService");
 const { sendWhatsAppText } = require("./whatsappService");
-const { extractOrder } = require("./aiServiceClient");
-const { matchExtractedItem } = require("./productMatchingService");
-const { createValidatedOrder } = require("./orderService");
+const {
+  extractOrder,
+  generateGroundedResponse,
+} = require("./aiServiceClient");
+const {
+  matchExtractedItem,
+  matchesProductConstraints,
+} = require("./productMatchingService");
+const { getProductPrice, getProductStock } = require("./productService");
+const {
+  createValidatedOrder,
+  updatePendingOrder,
+} = require("./orderService");
+const {
+  withProcessingStage,
+  getErrorLogDetails,
+} = require("../utils/errorDiagnostics");
 
 const CONVERSATION_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 const NAME_PROMPT =
@@ -156,6 +170,34 @@ function parseUnitReply(text) {
   ) || null;
 }
 
+function draftItemFromExtraction(item) {
+  return {
+    requestedName: item.requestedName,
+    brand: item.brand || null,
+    quantity: item.quantity,
+    unit: item.unit || null,
+    candidateProductIds: [],
+    selectedProductId: null,
+    matchScore: null,
+    candidates: [],
+    packSize: item.packSize ?? null,
+  };
+}
+
+function copyDraftItem(item) {
+  return {
+    requestedName: item.requestedName,
+    brand: item.brand || null,
+    quantity: item.quantity,
+    unit: item.unit || null,
+    candidateProductIds: [...(item.candidateProductIds || [])],
+    selectedProductId: item.selectedProductId || null,
+    matchScore: item.matchScore ?? null,
+    candidates: [...(item.candidates || [])],
+    packSize: item.packSize ?? null,
+  };
+}
+
 async function processMatchedDraftItems({
   customer,
   conversation,
@@ -180,7 +222,9 @@ async function processMatchedDraftItems({
   }
 
   const originalMessage = conversation.originalMessageId
-    ? await Message.findById(conversation.originalMessageId)
+    ? await withProcessingStage("original_order_message_lookup", () =>
+        Message.findById(conversation.originalMessageId)
+      )
     : message;
   if (!originalMessage) {
     throw new Error("The original order message could not be found.");
@@ -189,7 +233,9 @@ async function processMatchedDraftItems({
   const Product = require("../models/Product");
   for (let index = 0; index < conversation.draftItems.length; index += 1) {
     const item = conversation.draftItems[index];
-    const product = await Product.findById(item.selectedProductId);
+    const product = await withProcessingStage("catalogue_product_validation", () =>
+      Product.findById(item.selectedProductId)
+    );
     if (!product || product.isActive !== true) {
       await sendAndSaveText(
         customer.whatsappPhone,
@@ -209,7 +255,9 @@ async function processMatchedDraftItems({
         availableStock,
       };
       conversation.state = "STOCK_CHECK";
-      await conversation.save();
+      await withProcessingStage("stock_clarification_persistence", () =>
+        conversation.save()
+      );
       await sendAndSaveText(
         customer.whatsappPhone,
         `Only ${availableStock} ${item.unit || product.unit} are currently available. Would you like to order ${availableStock}?`,
@@ -222,22 +270,51 @@ async function processMatchedDraftItems({
   }
 
   conversation.pendingClarification = null;
-  await conversation.save();
-  const result = await createValidatedOrder({
-    customer,
-    conversation,
-    originalMessage,
-    matchedItems: conversation.draftItems.map((item) => ({
-      selectedProductId: item.selectedProductId,
-      quantity: item.quantity,
-      unit: item.unit,
-      brand: item.brand,
-      packSize: item.packSize,
-    })),
-  });
+  await withProcessingStage("order_draft_persistence", () =>
+    conversation.save()
+  );
+  const matchedItems = conversation.draftItems.map((item) => ({
+    selectedProductId: item.selectedProductId,
+    quantity: item.quantity,
+    unit: item.unit,
+    brand: item.brand,
+    packSize: item.packSize,
+  }));
+  const pendingOrder = conversation.orderId
+    ? await withProcessingStage("pending_order_lookup", () =>
+        Order.findOne({
+          _id: conversation.orderId,
+          customerId: customer._id,
+          status: {
+            $in: ["PENDING_APPROVAL", "ON_HOLD", "NEEDS_CLARIFICATION"],
+          },
+        })
+      )
+    : null;
+  const result = await withProcessingStage(
+    pendingOrder ? "pending_order_update" : "stock_credit_validation_and_order_creation",
+    () =>
+      pendingOrder
+        ? updatePendingOrder({
+            orderId: pendingOrder._id,
+            customer,
+            conversation,
+            matchedItems,
+          }).then((order) => ({ order }))
+        : createValidatedOrder({
+            customer,
+            conversation,
+            originalMessage,
+            matchedItems,
+          })
+  );
   conversation.orderId = result.order._id;
-  await conversation.save();
-  await sendOrderReceipt(result.order, customer, conversation, sendText);
+  await withProcessingStage("order_conversation_link_persistence", () =>
+    conversation.save()
+  );
+  await withProcessingStage("customer_order_receipt", () =>
+    sendOrderReceipt(result.order, customer, conversation, sendText)
+  );
 }
 
 async function sendAndSaveText(
@@ -248,7 +325,9 @@ async function sendAndSaveText(
   sendText,
   afterSend
 ) {
-  const response = await sendText(phoneNumber, text);
+  const response = await withProcessingStage("twilio_outbound", () =>
+    sendText(phoneNumber, text)
+  );
   const messageId =
     response &&
     Array.isArray(response.messages) &&
@@ -260,25 +339,29 @@ async function sendAndSaveText(
   }
 
   if (afterSend) {
-    await afterSend(messageId);
+    await withProcessingStage("outbound_status_persistence", () =>
+      afterSend(messageId)
+    );
   }
 
-  await Message.create({
-    messageId,
-    provider: conversation && conversation.provider ? conversation.provider : "META",
-    direction: "OUTBOUND",
-    recipientPhone: phoneNumber,
-    type: "text",
-    text,
-    phoneNumberId:
-      conversation && conversation.provider === "TWILIO"
-        ? null
-        : process.env.WHATSAPP_PHONE_NUMBER_ID || null,
-    deliveryStatus: "accepted",
-    processingStatus: "PROCESSED",
-    customerId: customer._id,
-    conversationId: conversation ? conversation._id : null,
-  });
+  await withProcessingStage("outbound_message_persistence", () =>
+    Message.create({
+      messageId,
+      provider: conversation && conversation.provider ? conversation.provider : "META",
+      direction: "OUTBOUND",
+      recipientPhone: phoneNumber,
+      type: "text",
+      text,
+      phoneNumberId:
+        conversation && conversation.provider === "TWILIO"
+          ? null
+          : process.env.WHATSAPP_PHONE_NUMBER_ID || null,
+      deliveryStatus: "accepted",
+      processingStatus: "PROCESSED",
+      customerId: customer._id,
+      conversationId: conversation ? conversation._id : null,
+    })
+  );
   return messageId;
 }
 
@@ -418,6 +501,295 @@ function hasOrderText(message) {
   );
 }
 
+async function getConversationContext(conversation, currentMessage) {
+  const history = await Message.find({
+    conversationId: conversation._id,
+    _id: { $ne: currentMessage._id },
+    direction: { $in: ["INBOUND", "OUTBOUND"] },
+    type: "text",
+  })
+    .sort({ createdAt: -1 })
+    .limit(8)
+    .select("direction text")
+    .lean();
+  return history
+    .reverse()
+    .map((entry) => ({
+      role: entry.direction === "INBOUND" ? "customer" : "assistant",
+      content: String(entry.text || "").slice(0, 2000),
+    }))
+    .filter((entry) => entry.content.trim());
+}
+
+function collectNumbers(value) {
+  const serialized = typeof value === "string" ? value : JSON.stringify(value);
+  return new Set(
+    (serialized.match(/\b\d[\d,]*(?:\.\d+)?\b/g) || []).map((number) =>
+      number.replace(/,/g, "")
+    )
+  );
+}
+
+function usesOnlyVerifiedNumbers(reply, facts) {
+  const verifiedNumbers = collectNumbers(facts);
+  return [...collectNumbers(reply)].every((number) =>
+    verifiedNumbers.has(number)
+  );
+}
+
+function containsUnsupportedBusinessClaims(reply, intent, facts) {
+  const normalized = String(reply || "").toLowerCase();
+  if (facts.order) {
+    const status = String(facts.order.status || "").toUpperCase();
+    if (
+      intent === "CANCEL" &&
+      status !== "CANCELLED" &&
+      /\b(cancelled|canceled|cancellation complete|successfully cancelled)\b/.test(
+        normalized
+      )
+    ) {
+      return true;
+    }
+    if (
+      !["APPROVED", "FULFILLED"].includes(status) &&
+      /\b(approved|confirmed)\b/.test(normalized)
+    ) {
+      return true;
+    }
+    if (status !== "REJECTED" && /\brejected\b/.test(normalized)) {
+      return true;
+    }
+  }
+
+  for (const product of facts.products || []) {
+    const hasStock = Object.prototype.hasOwnProperty.call(product, "stock");
+    const mentionsStock =
+      /\b(stock|in stock|out of stock|available|availability)\b/.test(
+        normalized
+      );
+    if (
+      mentionsStock &&
+      (!hasStock ||
+        (product.stock <= 0 &&
+          /\b(in stock|available)\b/.test(normalized)) ||
+        (product.stock > 0 && /\bout of stock\b/.test(normalized)))
+    ) {
+      return true;
+    }
+    if (
+      product.price === null &&
+      /\b(price|cost)\b|\b(inr|rs\.?)\b|₹/.test(normalized)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function fallbackGroundedReply(intent, facts) {
+  if (intent === "CHECK_CREDIT" && facts.credit) {
+    const { creditLimit, outstandingBalance, availableCredit } = facts.credit;
+    return `Your credit limit is ${creditLimit}. Your outstanding balance is ${outstandingBalance}, leaving ${availableCredit} available credit.`;
+  }
+  if (facts.order) {
+    if (intent === "CANCEL") {
+      return `Cancellation for order ${facts.order.orderNumber} requires admin review. Its current status is ${facts.order.status}; it has not been cancelled.`;
+    }
+    return `Order ${facts.order.orderNumber} is currently ${facts.order.status}.`;
+  }
+  if (facts.orderLookup === "NOT_FOUND") {
+    return "I could not find that order in your account. Please check the order number and send it again.";
+  }
+  if (Array.isArray(facts.products) && facts.products.length) {
+    const lines = facts.products.map((product) => {
+      const details = [product.name, product.productCode]
+        .filter(Boolean)
+        .join(" (")
+        .concat(product.productCode ? ")" : "");
+      const attributes = [];
+      if (intent === "CHECK_STOCK") {
+        attributes.push(`stock ${product.stock} ${product.unit}`);
+      }
+      if (intent === "INQUIRE") {
+        attributes.push(`unit ${product.unit}`);
+        if (product.price !== null) attributes.push(`price ${product.price}`);
+        if (product.brand) attributes.push(`brand ${product.brand}`);
+        if (product.packSize !== null) {
+          attributes.push(`pack size ${product.packSize}`);
+        }
+      }
+      return `${details}: ${attributes.join(", ")}.`;
+    });
+    return lines.join("\n");
+  }
+  if (intent === "CANCEL") {
+    return "I cannot change an order's status automatically. Please provide the order number so an authorized admin can review your cancellation request.";
+  }
+  if (intent === "CHECK_CREDIT") {
+    return "I could not verify your credit information right now. Please contact an administrator.";
+  }
+  return "Which catalogue product would you like me to check? Please include its name or brand.";
+}
+
+async function sendGroundedIntentReply({
+  intent,
+  language,
+  question,
+  facts,
+  messageId,
+  customer,
+  conversation,
+  sendText,
+  dependencies,
+}) {
+  let reply = fallbackGroundedReply(intent, facts);
+  const hasVerifiedFacts =
+    Boolean(facts.credit || facts.order) ||
+    (Array.isArray(facts.products) && facts.products.length > 0);
+  if (hasVerifiedFacts) {
+    try {
+      const generate =
+        dependencies.generateGroundedResponse || generateGroundedResponse;
+      const generated = await generate({ intent, language, question, facts });
+      if (
+        !usesOnlyVerifiedNumbers(generated, facts) ||
+        containsUnsupportedBusinessClaims(generated, intent, facts)
+      ) {
+        throw new Error("Generated response contained unverified claims.");
+      }
+      reply = generated;
+    } catch (error) {
+      console.warn(
+        "Grounded response generation failed; using verified facts.",
+        getErrorLogDetails(error, {
+          stage: "grounded_response_generation",
+          messageId,
+          sensitiveValues: [question, customer.whatsappPhone],
+        })
+      );
+    }
+  }
+  await sendAndSaveText(
+    customer.whatsappPhone,
+    reply,
+    customer,
+    conversation,
+    sendText
+  );
+}
+
+async function handleNonOrderIntent({
+  extraction,
+  message,
+  customer,
+  conversation,
+  sendText,
+  matchItem,
+  dependencies,
+}) {
+  const { intent, language } = extraction;
+  const facts = {};
+
+  if (intent === "CHECK_CREDIT") {
+    const creditLimit = Number(customer.creditLimit || 0);
+    const outstandingBalance = Number(customer.outstandingAmount || 0);
+    facts.credit = {
+      creditLimit,
+      outstandingBalance,
+      availableCredit: Math.max(0, creditLimit - outstandingBalance),
+    };
+  } else if (
+    extraction.orderNumber ||
+    (intent === "CANCEL" && conversation.orderId)
+  ) {
+    const orderFilter = {
+      customerId: customer._id,
+      ...(extraction.orderNumber
+        ? { orderNumber: extraction.orderNumber }
+        : { _id: conversation.orderId, conversationId: conversation._id }),
+    };
+    const order = await Order.findOne(orderFilter).lean();
+    if (order) {
+      facts.order = {
+        orderNumber: order.orderNumber,
+        status: order.status,
+      };
+    } else {
+      facts.orderLookup = "NOT_FOUND";
+    }
+  } else if (intent === "INQUIRE" || intent === "CHECK_STOCK") {
+    const Product = require("../models/Product");
+    const products = [];
+    for (const item of (extraction.items || []).slice(0, 3)) {
+      const match = await withProcessingStage(
+        "catalogue_retrieval_embedding_and_reranking",
+        () =>
+          matchItem(
+            { ...item, intent },
+            { messageId: message.messageId }
+          )
+      );
+      if (match.status === "AMBIGUOUS") {
+        const choices = (match.candidates || [])
+          .map(
+            (candidate, index) =>
+              `${index + 1}. ${candidate.productName}`
+          )
+          .join("\n");
+        await sendAndSaveText(
+          customer.whatsappPhone,
+          `Which product do you mean?\n${choices}`,
+          customer,
+          conversation,
+          sendText
+        );
+        return;
+      }
+      if (match.status !== "MATCHED") continue;
+
+      const product = await Product.findOne({
+        _id: match.selectedProductId,
+        isActive: true,
+      }).select("+embedding +searchableText");
+      if (!product || !matchesProductConstraints(item, product)) continue;
+      const productFact = {
+        name: product.name,
+        productCode: product.productCode || product.sku || null,
+        unit: product.unit,
+      };
+      if (intent === "CHECK_STOCK") {
+        productFact.stock = getProductStock(product);
+      } else {
+        productFact.brand = product.brand || null;
+        productFact.packSize = product.packSize ?? null;
+        productFact.price = getProductPrice(product);
+      }
+      products.push(productFact);
+    }
+    if (products.length) facts.products = products;
+  }
+
+  if (
+    (intent === "INQUIRE" || intent === "CHECK_STOCK") &&
+    !facts.products &&
+    extraction.items.length
+  ) {
+    facts.lookup = "No active catalogue product matched the supplied name and constraints.";
+  }
+  const question = message.text || "";
+  await sendGroundedIntentReply({
+    intent,
+    language: language || customer.preferredLanguage || "English",
+    question,
+    facts,
+    messageId: message.messageId,
+    customer,
+    conversation,
+    sendText,
+    dependencies,
+  });
+}
+
 async function handleIncomingCustomerMessage(
   message,
   sendText = sendWhatsAppText,
@@ -431,17 +803,23 @@ async function handleIncomingCustomerMessage(
     return;
   }
 
-  const { customer } = await findOrCreateCustomer(message.senderPhone);
+  const { customer } = await withProcessingStage("customer_identification", () =>
+    findOrCreateCustomer(message.senderPhone)
+  );
   const isCancellation =
     hasOrderText(message) &&
     typeof message.text === "string" &&
     message.text.trim().toLowerCase() === "cancel";
 
   let activeConversationExpired = false;
-  let activeConversation = await Conversation.findOne({
-    customerId: customer._id,
-    status: "ACTIVE",
-  });
+  let activeConversation = await withProcessingStage(
+    "conversation_retrieval",
+    () =>
+      Conversation.findOne({
+        customerId: customer._id,
+        status: "ACTIVE",
+      })
+  );
   if (
     activeConversation &&
     activeConversation.expiresAt &&
@@ -449,7 +827,9 @@ async function handleIncomingCustomerMessage(
   ) {
     activeConversation.status = "EXPIRED";
     activeConversation.state = "COMPLETED";
-    await activeConversation.save();
+    await withProcessingStage("expired_conversation_update", () =>
+      activeConversation.save()
+    );
     activeConversation = null;
     activeConversationExpired = true;
   }
@@ -457,15 +837,33 @@ async function handleIncomingCustomerMessage(
   if (isCancellation) {
     if (!activeConversation) {
       message.customerId = customer._id;
-      await message.save();
+      await withProcessingStage("inbound_message_persistence", () =>
+        message.save()
+      );
       return;
     }
 
-    await attachMessageToConversation(
-      message,
-      customer,
-      activeConversation
+    await withProcessingStage("inbound_message_conversation_link", () =>
+      attachMessageToConversation(
+        message,
+        customer,
+        activeConversation
+      )
     );
+    if (activeConversation.orderId) {
+      const order = await withProcessingStage("cancellation_order_lookup", () =>
+        Order.findById(activeConversation.orderId)
+      );
+      if (!order) throw new Error("The conversation order could not be found.");
+      await sendAndSaveText(
+        customer.whatsappPhone,
+        `Your cancellation request for order ${order.orderNumber} needs review by an authorized admin. Its current status is ${order.status}; it has not been cancelled.`,
+        customer,
+        activeConversation,
+        sendText
+      );
+      return;
+    }
     await sendAndSaveText(
       customer.whatsappPhone,
       CANCELLATION_REPLY,
@@ -475,24 +873,36 @@ async function handleIncomingCustomerMessage(
     );
     activeConversation.state = "CANCELLED";
     activeConversation.status = "CANCELLED";
-    await activeConversation.save();
+    await withProcessingStage("cancellation_conversation_persistence", () =>
+      activeConversation.save()
+    );
     if (customer.registrationStatus === "PENDING") {
       customer.currentStep = "ASK_NAME";
-      await customer.save();
+      await withProcessingStage("customer_registration_persistence", () =>
+        customer.save()
+      );
     }
     return;
   }
 
-  const { conversation, expired } = await findOrCreateConversation(
-    customer,
-    message,
-    activeConversationExpired
+  const { conversation, expired } = await withProcessingStage(
+    "conversation_retrieval_or_creation",
+    () =>
+      findOrCreateConversation(
+        customer,
+        message,
+        activeConversationExpired
+      )
   );
   if (message.provider === "TWILIO") {
     conversation.provider = "TWILIO";
-    await conversation.save();
+    await withProcessingStage("conversation_provider_persistence", () =>
+      conversation.save()
+    );
   }
-  await attachMessageToConversation(message, customer, conversation);
+  await withProcessingStage("inbound_message_conversation_link", () =>
+    attachMessageToConversation(message, customer, conversation)
+  );
 
   if (isRegistered(customer)) {
     if (
@@ -583,7 +993,10 @@ async function handleIncomingCustomerMessage(
         for (let index = 0; index < conversation.draftItems.length; index += 1) {
           const draftItem = conversation.draftItems[index];
           if (draftItem.selectedProductId) continue;
-          const match = await matchItem(draftItem);
+          const match = await withProcessingStage(
+            "catalogue_retrieval_embedding_and_reranking",
+            () => matchItem(draftItem, { messageId: message.messageId })
+          );
           draftItem.candidates = match.candidates || [];
           draftItem.candidateProductIds = (
             match.candidates || []
@@ -683,7 +1096,10 @@ async function handleIncomingCustomerMessage(
         draftItem.candidateProductIds = [];
         draftItem.matchScore = null;
 
-        const match = await matchItem(draftItem);
+        const match = await withProcessingStage(
+          "catalogue_retrieval_embedding_and_reranking",
+          () => matchItem(draftItem, { messageId: message.messageId })
+        );
         draftItem.candidates = match.candidates || [];
         draftItem.candidateProductIds = draftItem.candidates.map(
           (candidate) => candidate.productId
@@ -781,9 +1197,56 @@ async function handleIncomingCustomerMessage(
 
     if (hasOrderText(message) && typeof message.text === "string") {
       try {
-        const extraction = await extract(message.text);
+        const getContext =
+          dependencies.getConversationContext || getConversationContext;
+        const context = await withProcessingStage("conversation_context", () =>
+          getContext(conversation, message)
+        );
+        let extraction;
+        try {
+          extraction = await withProcessingStage("intent_extraction", () =>
+            extract(message.text, context)
+          );
+        } catch (error) {
+          console.warn(
+            "WhatsApp intent extraction failed:",
+            getErrorLogDetails(error, {
+              stage: "intent_extraction",
+              messageId: message.messageId,
+              sensitiveValues: [
+                message.text,
+                message.caption,
+                message.senderPhone,
+                message.recipientPhone,
+              ],
+            })
+          );
+          await sendAndSaveText(
+            customer.whatsappPhone,
+            "Sorry, I could not understand that request right now. Please rephrase it or try again shortly.",
+            customer,
+            conversation,
+            sendText
+          );
+          return;
+        }
+        if (extraction.intent !== "PLACE_ORDER") {
+          await withProcessingStage(
+            "grounded_response_and_catalogue_lookup",
+            () =>
+              handleNonOrderIntent({
+                extraction,
+                message,
+                customer,
+                conversation,
+                sendText,
+                matchItem,
+                dependencies,
+              })
+          );
+          return;
+        }
         if (
-          extraction.intent !== "PLACE_ORDER" ||
           extraction.items.length === 0
         ) {
           await sendAndSaveText(
@@ -795,17 +1258,26 @@ async function handleIncomingCustomerMessage(
           );
           return;
         }
-        conversation.draftItems = extraction.items.map((item) => ({
-          requestedName: item.requestedName,
-          brand: item.brand || null,
-          quantity: item.quantity,
-          unit: item.unit,
-          candidateProductIds: [],
-          selectedProductId: null,
-          matchScore: null,
-          candidates: [],
-          packSize: item.packSize ?? null,
-        }));
+        const pendingOrder = conversation.orderId
+          ? await withProcessingStage("pending_order_lookup", () =>
+              Order.findOne({
+                _id: conversation.orderId,
+                customerId: customer._id,
+                status: {
+                  $in: [
+                    "PENDING_APPROVAL",
+                    "ON_HOLD",
+                    "NEEDS_CLARIFICATION",
+                  ],
+                },
+              }).lean()
+            )
+          : null;
+        const previousDrafts = pendingOrder
+          ? (conversation.draftItems || []).map(copyDraftItem)
+          : [];
+        const incomingDrafts = extraction.items.map(draftItemFromExtraction);
+        conversation.draftItems = previousDrafts;
 
         if (extraction.needsClarification) {
           const missing = extraction.items.find(
@@ -815,10 +1287,13 @@ async function handleIncomingCustomerMessage(
               !item.requestedName
           );
           if (missing) {
+            const missingIndex = extraction.items.indexOf(missing);
+            conversation.draftItems.push(incomingDrafts[missingIndex]);
+            const itemIndex = previousDrafts.length;
             conversation.state = "PRODUCT_CLARIFICATION";
             conversation.pendingClarification = {
               kind: "QUANTITY",
-              itemIndex: extraction.items.indexOf(missing),
+              itemIndex,
               candidates: [],
             };
             conversation.clarificationPrompt =
@@ -835,25 +1310,42 @@ async function handleIncomingCustomerMessage(
           }
         }
 
-        for (let index = 0; index < conversation.draftItems.length; index += 1) {
-          const draftItem = conversation.draftItems[index];
-          const match = await matchItem(draftItem);
-          draftItem.candidates = match.candidates || [];
-          draftItem.candidateProductIds = (
+        for (const incomingItem of incomingDrafts) {
+          const match = await withProcessingStage(
+            "catalogue_retrieval_embedding_and_reranking",
+            () =>
+              matchItem(
+                {
+                  requestedName: incomingItem.requestedName,
+                  quantity: incomingItem.quantity,
+                  unit: incomingItem.unit,
+                  brand: incomingItem.brand,
+                  packSize: incomingItem.packSize,
+                  intent: extraction.intent,
+                },
+                { messageId: message.messageId }
+              )
+          );
+          incomingItem.candidates = match.candidates || [];
+          incomingItem.candidateProductIds = (
             match.candidates || []
           ).map((candidate) => candidate.productId);
 
           if (match.status === "NO_MATCH") {
+            conversation.draftItems.push(incomingItem);
+            const index = conversation.draftItems.length - 1;
             conversation.state = "PRODUCT_CLARIFICATION";
             conversation.pendingClarification = {
               kind: "PRODUCT_NAME",
               itemIndex: index,
               candidates: [],
             };
-            await conversation.save();
+            await withProcessingStage("product_clarification_persistence", () =>
+              conversation.save()
+            );
             await sendAndSaveText(
               customer.whatsappPhone,
-              `I could not find a catalogue product for "${draftItem.requestedName}". Please provide a more specific product name or brand.`,
+              `I could not find a catalogue product for "${incomingItem.requestedName}". Please provide a more specific product name or brand.`,
               customer,
               conversation,
               sendText
@@ -862,13 +1354,17 @@ async function handleIncomingCustomerMessage(
           }
 
           if (match.status === "AMBIGUOUS") {
+            conversation.draftItems.push(incomingItem);
+            const index = conversation.draftItems.length - 1;
             conversation.state = "PRODUCT_CLARIFICATION";
             conversation.pendingClarification = {
               kind: "PRODUCT_VARIANT",
               itemIndex: index,
               candidates: match.candidates,
             };
-            await conversation.save();
+            await withProcessingStage("product_clarification_persistence", () =>
+              conversation.save()
+            );
             const choices = match.candidates
               .map(
                 (candidate, candidateIndex) =>
@@ -877,7 +1373,7 @@ async function handleIncomingCustomerMessage(
               .join("\n");
             await sendAndSaveText(
               customer.whatsappPhone,
-              `Which ${draftItem.requestedName} do you need?\n${choices}`,
+              `Which ${incomingItem.requestedName} do you need?\n${choices}`,
               customer,
               conversation,
               sendText
@@ -885,11 +1381,11 @@ async function handleIncomingCustomerMessage(
             return;
           }
 
-          draftItem.selectedProductId = match.selectedProductId;
-          draftItem.matchScore =
+          incomingItem.selectedProductId = match.selectedProductId;
+          incomingItem.matchScore =
             match.candidates[0] ? match.candidates[0].score : null;
-          if (!draftItem.unit && match.candidates[0]) {
-            draftItem.unit = match.candidates[0].unit;
+          if (!incomingItem.unit && match.candidates[0]) {
+            incomingItem.unit = match.candidates[0].unit;
           }
           if (
             !match.candidates[0] ||
@@ -898,20 +1394,52 @@ async function handleIncomingCustomerMessage(
           ) {
             throw new Error("Matched product candidate is inconsistent.");
           }
+
+          const existingIndex = conversation.draftItems.findIndex(
+            (draft) =>
+              draft.selectedProductId &&
+              String(draft.selectedProductId) ===
+                String(incomingItem.selectedProductId)
+          );
+          if (existingIndex >= 0) {
+            const existingDraft = conversation.draftItems[existingIndex];
+            existingDraft.quantity = incomingItem.quantity;
+            if (incomingItem.unit) existingDraft.unit = incomingItem.unit;
+            if (incomingItem.brand) existingDraft.brand = incomingItem.brand;
+            if (incomingItem.packSize !== null) {
+              existingDraft.packSize = incomingItem.packSize;
+            }
+          } else {
+            conversation.draftItems.push(incomingItem);
+          }
         }
 
-        await conversation.save();
-        await processMatchedDraftItems({
-          customer,
-          conversation,
-          message,
-          sendText,
-        });
+        await withProcessingStage("order_draft_persistence", () =>
+          conversation.save()
+        );
+        await withProcessingStage("stock_credit_validation_and_order_persistence", () =>
+          processMatchedDraftItems({
+            customer,
+            conversation,
+            message,
+            sendText,
+          })
+        );
       } catch (error) {
-        console.error("WhatsApp order pipeline failed:", {
-          messageId: message.messageId,
-          error: error instanceof Error ? error.name : "UnknownError",
-        });
+        console.error(
+          "WhatsApp order pipeline failed:",
+          getErrorLogDetails(error, {
+            stage: "order_pipeline",
+            messageId: message.messageId,
+            sensitiveValues: [
+              message.text,
+              message.caption,
+              message.senderPhone,
+              message.recipientPhone,
+              customer.whatsappPhone,
+            ],
+          })
+        );
         throw error;
       }
     }

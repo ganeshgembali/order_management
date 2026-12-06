@@ -48,9 +48,93 @@ test("extractOrder sends text and validates the structured response", async () =
   assert.equal(request.url, "http://127.0.0.1:8000/extract-order");
   assert.deepEqual(JSON.parse(request.options.body), {
     text: "I need 10 Maggi boxes",
+    context: [],
   });
   assert.equal(result.items[0].quantity, 10);
   assert.equal(result.items[0].brand, "Maggi");
+});
+
+test("extractOrder sends bounded conversation context", async () => {
+  let request;
+  global.fetch = async (_url, options) => {
+    request = JSON.parse(options.body);
+    return new Response(
+      JSON.stringify({
+        intent: "PLACE_ORDER",
+        language: "English",
+        items: [],
+        needsClarification: true,
+        orderNumber: null,
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } }
+    );
+  };
+  await aiServiceClient.extractOrder("two more", [
+    { role: "customer", content: "I want rice" },
+  ]);
+  assert.deepEqual(request.context, [
+    { role: "customer", content: "I want rice" },
+  ]);
+});
+
+test("product reranking rejects IDs outside the retrieved candidates", async () => {
+  global.fetch = async () =>
+    new Response(
+      JSON.stringify({
+        selectedProductId: "invented-id",
+        confidence: 0.99,
+        ambiguous: false,
+        reason: "match",
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } }
+    );
+  await assert.rejects(
+    aiServiceClient.rerankProducts({
+      request: "rice",
+      intent: "CHECK_STOCK",
+      candidates: [{ productId: "catalogue-id", name: "Rice", unit: "bag" }],
+    }),
+    /invalid product ranking/
+  );
+});
+
+test("grounded response client validates generated reply shape", async () => {
+  global.fetch = async () =>
+    new Response(JSON.stringify({ reply: "There are 4 bags." }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  const reply = await aiServiceClient.generateGroundedResponse({
+    intent: "CHECK_STOCK",
+    language: "English",
+    question: "How many?",
+    facts: { stock: 4, unit: "bag" },
+  });
+  assert.equal(reply, "There are 4 bags.");
+});
+
+test("AI service request timeout also covers response-body reads", async () => {
+  process.env.AI_SERVICE_TIMEOUT_MS = "5";
+  global.fetch = async (_url, options) => ({
+    ok: true,
+    json: () =>
+      new Promise((_resolve, reject) => {
+        options.signal.addEventListener("abort", () => {
+          const error = new Error("aborted");
+          error.name = "AbortError";
+          reject(error);
+        });
+      }),
+  });
+
+  try {
+    await assert.rejects(
+      aiServiceClient.extractOrder("I need rice"),
+      /AI service request timed out/
+    );
+  } finally {
+    process.env.AI_SERVICE_TIMEOUT_MS = "1000";
+  }
 });
 
 test("extractOrder rejects a malformed response", async () => {
@@ -67,14 +151,19 @@ test("extractOrder rejects a malformed response", async () => {
 });
 
 test("AI client reports connection failures without response internals", async () => {
+  const cause = Object.assign(new Error("private socket details"), {
+    code: "ECONNREFUSED",
+  });
   global.fetch = async () => {
-    throw new Error("private socket details");
+    throw cause;
   };
 
   await assert.rejects(
     aiServiceClient.extractOrder("I need Maggi"),
     (error) =>
       error.message === "Unable to connect to the AI service." &&
+      error.cause === cause &&
+      error.cause.code === "ECONNREFUSED" &&
       !error.message.includes("private")
   );
 });

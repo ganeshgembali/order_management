@@ -26,6 +26,34 @@ class OrderExtractionTests(unittest.TestCase):
         self.assertEqual(result.items[0].quantity, 10)
         self.assertFalse(result.needsClarification)
 
+    @patch("app.generate_text")
+    def test_extract_order_classifies_intents_and_uses_conversation_context(self, generate):
+        for intent in (
+            "PLACE_ORDER",
+            "INQUIRE",
+            "CHECK_STOCK",
+            "CHECK_CREDIT",
+            "CANCEL",
+            "OTHER",
+        ):
+            with self.subTest(intent=intent):
+                generate.return_value = (
+                    '{"intent":"' + intent + '","language":"Hindi","items":[],'
+                    '"needsClarification":false,"orderNumber":null}'
+                )
+                result = app_module.extract_order(
+                    app_module.OrderExtractionRequest(
+                        text="aur 2 aur",
+                        context=[
+                            app_module.ContextMessage(
+                                role="customer", content="5 Maggi boxes"
+                            )
+                        ],
+                    )
+                )
+                self.assertEqual(result.intent, intent)
+                self.assertIn("5 Maggi boxes", generate.call_args.args[0])
+
     def test_missing_quantity_is_preserved_for_clarification(self):
         parsed = app_module.parse_extraction_json(
             '{"intent":"PLACE_ORDER","language":"English","items":'
@@ -57,6 +85,67 @@ class OrderExtractionTests(unittest.TestCase):
             app_module.OrderExtractionResponse.model_validate(
                 {"intent": "UNKNOWN", "language": "English", "items": [], "needsClarification": False}
             )
+
+    @patch("app.generate_text")
+    def test_reranker_can_only_select_a_retrieved_candidate(self, generate):
+        product_id = "0123456789abcdef01234567"
+        request = app_module.ProductRerankRequest(
+            request="Maggi noodles",
+            intent="PLACE_ORDER",
+            candidates=[
+                app_module.RerankCandidate(
+                    productId=product_id,
+                    name="Maggi Noodles 12-Pack",
+                    brand="Maggi",
+                    unit="box",
+                    packSize=12,
+                )
+            ],
+        )
+        generate.return_value = (
+            '{"selectedProductId":"' + product_id
+            + '","confidence":0.94,"ambiguous":false,"reason":"Name and pack match"}'
+        )
+
+        result = app_module.rerank_products(request)
+
+        self.assertEqual(result.selectedProductId, product_id)
+        self.assertFalse(result.ambiguous)
+
+    @patch("app.generate_text")
+    def test_reranker_rejects_an_id_not_in_catalogue_candidates(self, generate):
+        request = app_module.ProductRerankRequest(
+            request="rice",
+            intent="CHECK_STOCK",
+            candidates=[
+                app_module.RerankCandidate(
+                    productId="0123456789abcdef01234567",
+                    name="Rice bag",
+                    unit="bag",
+                )
+            ],
+        )
+        generate.return_value = (
+            '{"selectedProductId":"fedcba9876543210fedcba98","confidence":0.99,'
+            '"ambiguous":false,"reason":"invented"}'
+        )
+
+        with self.assertRaises(app_module.HTTPException) as raised:
+            app_module.rerank_products(request)
+        self.assertEqual(raised.exception.status_code, 502)
+
+    @patch("app.generate_text")
+    def test_grounded_response_returns_validated_short_text(self, generate):
+        generate.return_value = '{"reply":"There are 12 bags in stock."}'
+        response = app_module.grounded_response(
+            app_module.GroundedResponseRequest(
+                intent="CHECK_STOCK",
+                language="English",
+                question="How many?",
+                facts={"stock": 12, "unit": "bag"},
+            )
+        )
+        self.assertEqual(response.reply, "There are 12 bags in stock.")
 
 
 if __name__ == "__main__":

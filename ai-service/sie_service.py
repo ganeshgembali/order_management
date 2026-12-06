@@ -1,3 +1,4 @@
+import math
 import os
 from functools import lru_cache
 from pathlib import Path
@@ -18,11 +19,26 @@ def _required_setting(name: str) -> str:
     return value.strip()
 
 
+def _timeout_setting() -> float:
+    value = os.getenv("SIE_TIMEOUT_SECONDS", "25")
+    try:
+        timeout = float(value)
+    except ValueError as error:
+        raise RuntimeError("SIE_TIMEOUT_SECONDS must be a positive number.") from error
+    if not math.isfinite(timeout) or timeout <= 0 or timeout > 300:
+        raise RuntimeError("SIE_TIMEOUT_SECONDS must be greater than 0 and at most 300.")
+    return timeout
+
+
 @lru_cache(maxsize=1)
 def get_sie_client() -> SIEClient:
+    timeout = _timeout_setting()
     return SIEClient(
         base_url=_required_setting("SIE_BASE_URL"),
         api_key=_required_setting("SIE_API_KEY"),
+        timeout_s=timeout,
+        connect_timeout_s=min(timeout, 5),
+        read_timeout_s=timeout,
     )
 
 
@@ -36,6 +52,7 @@ def generate_text(prompt: str, max_completion_tokens: int = 256) -> str:
         model=_required_setting("SIE_LLM_MODEL"),
         messages=[{"role": "user", "content": prompt}],
         max_completion_tokens=max_completion_tokens,
+        read_timeout_s=_timeout_setting(),
     )
     choices = response.get("choices", [])
     if not choices:

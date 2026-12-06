@@ -163,6 +163,126 @@ async function createValidatedOrder({ customer, conversation, originalMessage, m
   return { order, created: true };
 }
 
+async function updatePendingOrder({ orderId, customer, conversation, matchedItems }) {
+  if (!Array.isArray(matchedItems) || matchedItems.length === 0) {
+    throw new Error("At least one matched product is required.");
+  }
+
+  const existingOrder = await Order.findOne({
+    _id: orderId,
+    customerId: customer._id,
+    status: { $in: ["PENDING_APPROVAL", "ON_HOLD", "NEEDS_CLARIFICATION"] },
+  });
+  if (!existingOrder) {
+    throw new Error("Only a pending order can be changed.");
+  }
+
+  const items = [];
+  const stockDetails = [];
+  let insufficientStock = false;
+  for (const draftItem of matchedItems) {
+    if (
+      !draftItem.selectedProductId ||
+      !Number.isFinite(Number(draftItem.quantity)) ||
+      Number(draftItem.quantity) <= 0
+    ) {
+      throw new Error("Every pending order item must be resolved.");
+    }
+
+    const product = await Product.findById(draftItem.selectedProductId);
+    if (!product || product.isActive !== true) {
+      throw new Error("A selected product does not exist or is inactive.");
+    }
+    if (
+      !unitsMatch(draftItem.unit, product.unit) ||
+      !matchesProductConstraints(draftItem, product)
+    ) {
+      throw new Error("A selected product no longer matches the request.");
+    }
+
+    const quantity = Number(draftItem.quantity);
+    const stock = getProductStock(product);
+    const price = getProductPrice(product);
+    if (price === null) {
+      throw new Error("The selected product has no valid price.");
+    }
+    if (stock < quantity) insufficientStock = true;
+    items.push({
+      productId: product._id,
+      productName: product.name,
+      quantity,
+      unit: product.unit,
+      unitPrice: price,
+      subtotal: quantity * price,
+    });
+    stockDetails.push({
+      productId: product._id,
+      productName: product.name,
+      requestedQuantity: quantity,
+      availableQuantity: stock,
+      sufficient: stock >= quantity,
+    });
+  }
+
+  const totalAmount = items.reduce((total, item) => total + item.subtotal, 0);
+  const creditLimit = Number(customer.creditLimit || 0);
+  const outstandingAmount = Number(customer.outstandingAmount || 0);
+  const availableCredit = creditLimit - outstandingAmount;
+  const creditExceeded = availableCredit < totalAmount;
+  const status = creditExceeded
+    ? "ON_HOLD"
+    : insufficientStock
+      ? "NEEDS_CLARIFICATION"
+      : "PENDING_APPROVAL";
+  const heldReason = creditExceeded ? "Insufficient customer credit." : null;
+
+  const updatedOrder = await Order.findOneAndUpdate(
+    {
+      _id: existingOrder._id,
+      customerId: customer._id,
+      status: { $in: ["PENDING_APPROVAL", "ON_HOLD", "NEEDS_CLARIFICATION"] },
+    },
+    {
+      $set: {
+        items,
+        totalAmount,
+        status,
+        stockValidation: {
+          status: insufficientStock ? "INSUFFICIENT" : "AVAILABLE",
+          details: stockDetails,
+        },
+        creditValidation: {
+          status: creditExceeded ? "INSUFFICIENT" : "AVAILABLE",
+          availableCredit,
+          details: { creditLimit, outstandingAmount },
+        },
+        approval: {
+          approvedBy: null,
+          approvedAt: null,
+          rejectionReason: null,
+          heldReason,
+          heldAt: heldReason ? new Date() : null,
+        },
+        customerReceiptStatus: "PENDING",
+        customerReceiptMessageId: null,
+      },
+    },
+    { new: true, runValidators: true }
+  );
+  if (!updatedOrder) {
+    throw new Error("The pending order changed before the update could be saved.");
+  }
+
+  conversation.state =
+    status === "ON_HOLD"
+      ? "CREDIT_CHECK"
+      : status === "NEEDS_CLARIFICATION"
+        ? "STOCK_CHECK"
+        : "WAITING_APPROVAL";
+  await conversation.save();
+  return updatedOrder;
+}
+
 function getProviderMessageId(response, twilioProvider) {
   const messageId = twilioProvider
     ? response && response.sid
@@ -430,6 +550,7 @@ async function rejectOrder(orderId, rejectionReason, dependencies = {}) {
 
 module.exports = {
   createValidatedOrder,
+  updatePendingOrder,
   approveOrder,
   rejectOrder,
 };

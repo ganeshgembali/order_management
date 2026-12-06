@@ -3,6 +3,7 @@ const path = require("node:path");
 const mongoose = require("mongoose");
 const Product = require("../models/Product");
 const connectDatabase = require("../config/db");
+const { reindexAllProducts } = require("../services/productService");
 
 const DEFAULT_CATALOGUE_PATH = path.join(
   __dirname,
@@ -67,6 +68,7 @@ function prepareProducts(sourceProducts, ProductModel = Product) {
 async function importSampleCatalogue({
   cataloguePath = DEFAULT_CATALOGUE_PATH,
   ProductModel = Product,
+  reindexAll = reindexAllProducts,
 } = {}) {
   let sourceProducts;
   try {
@@ -94,6 +96,13 @@ async function importSampleCatalogue({
     })),
     { ordered: true }
   );
+  const indexingResults = await reindexAll();
+  const failed = indexingResults.filter((entry) => entry.status === "FAILED");
+  if (failed.length) {
+    throw new Error(
+      `Catalogue products were imported, but embeddings failed for ${failed.length} product(s). Run the product reindex command after the AI service is available.`
+    );
+  }
   return result.upsertedCount;
 }
 

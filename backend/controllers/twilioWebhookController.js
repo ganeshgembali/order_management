@@ -7,6 +7,11 @@ const {
 const {
   downloadTwilioMedia,
 } = require("../services/twilioMediaService");
+const {
+  annotateError,
+  withProcessingStage,
+  getErrorLogDetails,
+} = require("../utils/errorDiagnostics");
 
 const MAX_MEDIA_COUNT = 10;
 
@@ -130,70 +135,80 @@ async function processTwilioIncomingMessage(
 ) {
   let savedMessage;
   try {
-    savedMessage = await MessageModel.create({
-      provider: "TWILIO",
-      messageId: parsed.messageId,
-      direction: "INBOUND",
-      senderPhone: parsed.senderPhone,
-      recipientPhone: parsed.recipientPhone,
-      type: parsed.type,
-      text: parsed.text,
-      caption: parsed.caption,
-      mimeType: parsed.mimeType,
-      mediaId: parsed.media[0]
-        ? parsed.media[0].mediaUrl.split("/").pop().split("?")[0]
-        : null,
-      mediaAttachments: parsed.media.map((media) => ({
-        providerMediaId: media.mediaUrl.split("/").pop().split("?")[0],
-        contentType: media.contentType,
-        fileSize: null,
-        downloadedAt: null,
-      })),
-      processingStatus: "PENDING",
-    });
+    savedMessage = await withProcessingStage("inbound_message_persistence", () =>
+      MessageModel.create({
+        provider: "TWILIO",
+        messageId: parsed.messageId,
+        direction: "INBOUND",
+        senderPhone: parsed.senderPhone,
+        recipientPhone: parsed.recipientPhone,
+        type: parsed.type,
+        text: parsed.text,
+        caption: parsed.caption,
+        mimeType: parsed.mimeType,
+        mediaId: parsed.media[0]
+          ? parsed.media[0].mediaUrl.split("/").pop().split("?")[0]
+          : null,
+        mediaAttachments: parsed.media.map((media) => ({
+          providerMediaId: media.mediaUrl.split("/").pop().split("?")[0],
+          contentType: media.contentType,
+          fileSize: null,
+          downloadedAt: null,
+        })),
+        processingStatus: "PENDING",
+      })
+    );
   } catch (error) {
     if (!isDuplicateKeyError(error)) throw error;
-    savedMessage = await MessageModel.findOne({
-      messageId: parsed.messageId,
-      provider: "TWILIO",
-    });
+    savedMessage = await withProcessingStage("duplicate_webhook_lookup", () =>
+      MessageModel.findOne({
+        messageId: parsed.messageId,
+        provider: "TWILIO",
+      })
+    );
     if (!savedMessage) throw error;
   }
 
   const staleProcessingTime = new Date(Date.now() - 2 * 60 * 1000);
-  const claimed = await MessageModel.findOneAndUpdate(
-    {
-      _id: savedMessage._id,
-      $or: [
-        { processingStatus: { $in: ["PENDING", "FAILED"] } },
-        {
-          processingStatus: "PROCESSING",
-          processingStartedAt: { $lt: staleProcessingTime },
-        },
-        { processingStatus: "PROCESSING", processingStartedAt: null },
-      ],
-    },
-    {
-      $set: {
-        processingStatus: "PROCESSING",
-        processingStartedAt: new Date(),
+  const claimed = await withProcessingStage("duplicate_webhook_claim", () =>
+    MessageModel.findOneAndUpdate(
+      {
+        _id: savedMessage._id,
+        $or: [
+          { processingStatus: { $in: ["PENDING", "FAILED"] } },
+          {
+            processingStatus: "PROCESSING",
+            processingStartedAt: { $lt: staleProcessingTime },
+          },
+          { processingStatus: "PROCESSING", processingStartedAt: null },
+        ],
       },
-    },
-    { new: true }
+      {
+        $set: {
+          processingStatus: "PROCESSING",
+          processingStartedAt: new Date(),
+        },
+      },
+      { new: true }
+    )
   );
   if (!claimed) return { duplicate: true, message: savedMessage };
 
   const sendText = async (recipient, body) => {
-    const sent = await sendMessage(recipient, body);
-    return { messages: [{ id: sent.sid }] };
+    return withProcessingStage("twilio_outbound", async () => {
+      const sent = await sendMessage(recipient, body);
+      return { messages: [{ id: sent.sid }] };
+    });
   };
 
   try {
     const downloadedMedia = [];
     for (const media of parsed.media) {
-      const downloaded = await mediaDownloader(media.mediaUrl, {
-        expectedContentType: media.contentType,
-      });
+      const downloaded = await withProcessingStage("twilio_media_download", () =>
+        mediaDownloader(media.mediaUrl, {
+          expectedContentType: media.contentType,
+        })
+      );
       downloadedMedia.push({
         providerMediaId: media.mediaUrl.split("/").pop().split("?")[0],
         contentType: downloaded.contentType || media.contentType,
@@ -203,19 +218,44 @@ async function processTwilioIncomingMessage(
     }
     if (downloadedMedia.length) {
       claimed.mediaAttachments = downloadedMedia;
-      await claimed.save();
+      await withProcessingStage("inbound_media_persistence", () =>
+        claimed.save()
+      );
     }
 
-    await processIncoming(claimed, sendText);
+    await withProcessingStage("customer_order_processing", () =>
+      processIncoming(claimed, sendText)
+    );
     claimed.processingStatus = "PROCESSED";
     claimed.processingStartedAt = null;
-    await claimed.save();
+    await withProcessingStage("inbound_message_completion", () =>
+      claimed.save()
+    );
     return { duplicate: false, message: claimed };
   } catch (error) {
+    const originalError = annotateError(error, "customer_order_processing");
     claimed.processingStatus = "FAILED";
     claimed.processingStartedAt = null;
-    await claimed.save();
-    throw error;
+    try {
+      await withProcessingStage("inbound_failure_status_update", () =>
+        claimed.save()
+      );
+    } catch (statusError) {
+      console.error(
+        "Unable to persist Twilio inbound failure status:",
+        getErrorLogDetails(statusError, {
+          stage: "inbound_failure_status_update",
+          messageId: parsed.messageId,
+          sensitiveValues: [
+            parsed.text,
+            parsed.caption,
+            parsed.senderPhone,
+            parsed.recipientPhone,
+          ],
+        })
+      );
+    }
+    throw originalError;
   }
 }
 
@@ -247,9 +287,19 @@ function createTwilioWebhookHandler(dependencies = {}) {
       await processMessage(parsed, dependencies);
       return sendTwiml(res, 200);
     } catch (error) {
-      console.error("Twilio WhatsApp webhook processing failed:", {
-        error: error && error.name ? error.name : "UnknownError",
-      });
+      console.error(
+        "Twilio WhatsApp webhook processing failed:",
+        getErrorLogDetails(error, {
+          stage: "webhook_processing",
+          messageId: parsed.messageId,
+          sensitiveValues: [
+            parsed.text,
+            parsed.caption,
+            parsed.senderPhone,
+            parsed.recipientPhone,
+          ],
+        })
+      );
       return sendTwiml(
         res,
         503,

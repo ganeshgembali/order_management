@@ -102,7 +102,7 @@ router.post("/products", async (req, res, next) => {
         error: "Price, stock, and reorder level must be valid numbers.",
       });
     }
-    const product = await Product.create({
+    let product = await Product.create({
       name: body.name,
       productCode: body.productCode || body.sku || undefined,
       sku: body.sku || body.productCode || undefined,
@@ -123,6 +123,17 @@ router.post("/products", async (req, res, next) => {
       reorderLevel,
       isActive: body.isActive !== false,
     });
+    if (product.isActive) {
+      try {
+        await reindexProduct(product._id);
+      } catch (error) {
+        console.warn("New product embedding is pending retry.", {
+          productId: String(product._id),
+          error: error instanceof Error ? error.name : "UnknownError",
+        });
+      }
+    }
+    product = (await Product.findById(product._id)) || product;
     res.status(201).json(product);
   } catch (error) {
     if (error && error.code === 11000) {
@@ -180,12 +191,23 @@ router.put("/products/:id", async (req, res, next) => {
       updates.reorderLevel = reorderLevel;
     }
 
-    const product = await Product.findByIdAndUpdate(
+    let product = await Product.findByIdAndUpdate(
       req.params.id,
       { $set: updates },
       { new: true, runValidators: true }
     );
     if (!product) return res.status(404).json({ error: "Product not found." });
+    if (product.isActive) {
+      try {
+        await reindexProduct(product._id);
+      } catch (error) {
+        console.warn("Updated product embedding is pending retry.", {
+          productId: String(product._id),
+          error: error instanceof Error ? error.name : "UnknownError",
+        });
+      }
+    }
+    product = (await Product.findById(product._id)) || product;
     res.json(product);
   } catch (error) {
     if (error && error.code === 11000) {

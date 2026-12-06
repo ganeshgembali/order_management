@@ -93,7 +93,8 @@ Copy-Item .\ai-service\.env.example .\ai-service\.env
 
 Set `SIE_BASE_URL`, `SIE_API_KEY`, and `SIE_LLM_MODEL` to values from your SIE
 account. The embedding model is set to `BAAI/bge-m3`; the service requires its
-embeddings to be 1024 dimensions.
+embeddings to be 1024 dimensions. `SIE_TIMEOUT_SECONDS` defaults to 25 and
+limits SIE requests.
 
 ### Optional Meta Cloud API
 
@@ -161,8 +162,41 @@ catalogue. In the dashboard:
 1. Open **Products** and add each product with its unique product code, name,
    unit, actual price, current stock, and useful aliases.
 2. Include brand and pack size where they distinguish products.
-3. Use **Reindex** for products that need a generated embedding for semantic
-   matching.
+3. Active products are embedded automatically when created or updated. The
+   sample catalogue importer indexes active products and reports failures.
+4. To regenerate missing or outdated embeddings for existing active products,
+   configure a dedicated reindex-only test database and explicitly enable test
+   mode. Existing unchanged embeddings are skipped. The reindex database must be
+   different from the workflow integration-test database. The admin API also
+   provides a secured bulk reindex operation for normal application use.
+
+```powershell
+Set-Location .\backend
+$env:REINDEX_TEST_MODE = "1"
+npm run reindex:products
+Remove-Item Env:REINDEX_TEST_MODE
+```
+
+Before running the command, configure these variables locally in
+`backend/.env`: `REINDEX_TEST_MONGO_URI`,
+`REINDEX_TEST_EXPECTED_DATABASE`, `REINDEX_TEST_ALLOWED_HOSTNAME`, and
+`TEST_MONGO_EXPECTED_DATABASE`. The URI database must exactly equal the
+expected reindex database, and its hostname must exactly match the separately
+configured allowed hostname. The reindex database must differ from the
+workflow-test database. Use a separate database-scoped user with `readWrite`
+on only the reindex database. The command displays only the validated database
+name; it never logs the URI or credentials.
+
+The workflow integration suite uses a fixed database named by
+`TEST_MONGO_EXPECTED_DATABASE`, not a generated database. Configure
+`TEST_MONGO_URI`, `TEST_MONGO_EXPECTED_DATABASE`, and
+`TEST_MONGO_ALLOWED_HOSTNAME` locally. The URI's database and hostname must
+exactly match those expected values. Use a separate database-scoped user with
+`readWrite` on only this workflow-test database. The database must contain no
+application data before the first run. The suite takes an ownership lock,
+clears only its known application collections, removes its test data at
+teardown, and never drops the database. A stale lock or existing data causes
+the test to abort for manual cleanup.
 
 Keep catalogue prices and stock accurate; pending order totals use the values
 stored in MongoDB.
@@ -180,8 +214,23 @@ stored in MongoDB.
    message comes in** to the same URL with method **HTTP POST**.
 6. Join the Sandbox from your test WhatsApp account using the join phrase
    shown in the Twilio Console.
-7. Send a text order. A new customer is asked for a name; after registration,
-   the original order is resumed and submitted for admin approval.
+7. For a manually initiated Sandbox test, set
+   `TWILIO_SANDBOX_TEST_MODE=1`,
+   `TWILIO_SANDBOX_EXPECTED_FROM=whatsapp:+14155238886`, and
+   `TWILIO_SANDBOX_ALLOWED_TO` to only the test number that joined the
+   Sandbox. The configured `TWILIO_WHATSAPP_FROM` must match that expected
+   Sandbox sender. With the mode unset or disabled, outbound messages from the
+   Sandbox sender are blocked. Other configured production senders retain the
+   existing production behavior.
+8. With the backend running, manually send `Hi` from the allowlisted Sandbox
+   phone. Confirm that the reply arrives only at that number. This is the
+   explicit manual invocation; automated tests never send real messages.
+   The existing webhook verifies `X-Twilio-Signature` and must remain enabled.
+   The outbound service rejects all Sandbox recipients outside the allowlist.
+   Set the mode back to `0` and clear the allowlist when this check is complete.
+9. To continue manually, send a text order. A new customer is asked for a
+   name; after registration, the original order is resumed and submitted for
+   admin approval.
 
 The webhook validates `X-Twilio-Signature` against the configured public URL.
 Keep signature verification enabled. If ngrok assigns a new hostname, update
@@ -222,10 +271,15 @@ npm test
 
 **Full MongoDB and AI order-workflow integration tests**
 
-These tests require a running AI service with working SIE credentials and a
-MongoDB URI that can create and drop a uniquely named temporary database. Set
-`TEST_MONGO_URI` to a dedicated test-cluster URI if you do not want to use
-`MONGODB_URI`. Do not point integration tests at a production database.
+These tests require a running AI service with working SIE credentials and an
+explicit `TEST_MONGO_URI` for a dedicated test database. Set
+`TEST_MONGO_EXPECTED_DATABASE` and `TEST_MONGO_ALLOWED_HOSTNAME` separately;
+the parsed URI database and hostname must match exactly. There is no fallback
+to `MONGO_URI`, `MONGODB_URI`, or `DATABASE_URL`. The suite uses a fixed
+database for compatibility with a database-scoped `readWrite` user, refuses
+existing application data or unknown collections, and acquires an ownership
+lock. Teardown clears only the suite's known application collections and
+removes the lock; it does not drop the database.
 
 ```powershell
 Set-Location .\backend
@@ -234,9 +288,11 @@ npm test
 Remove-Item Env:RUN_ORDER_WORKFLOW_INTEGRATION
 ```
 
-The integration tests use real MongoDB records and the configured AI service.
-Outbound Twilio calls use a test client, so the suite does not message real
-customers.
+Configure the three `TEST_MONGO_*` variables in the local backend environment
+before enabling the suite. The integration tests use real records only in
+that fixed test database and the configured AI service. Outbound Twilio calls
+use a test sender, so the suite does not message real customers. Never set the
+workflow URI to the reindex database or an application/production database.
 
 **AI service tests**
 

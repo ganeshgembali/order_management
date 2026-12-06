@@ -1,15 +1,63 @@
 const twilio = require("twilio");
+const TWILIO_SANDBOX_SENDER = "whatsapp:+14155238886";
 
-function getTwilioConfig() {
-  const accountSid = process.env.TWILIO_ACCOUNT_SID;
-  const authToken = process.env.TWILIO_AUTH_TOKEN;
-  const from = process.env.TWILIO_WHATSAPP_FROM;
-  if (!accountSid || !authToken || !from) {
+function parseAllowedSandboxRecipients(value) {
+  if (typeof value !== "string" || !value.trim()) {
+    throw new Error(
+      "Sandbox sending requires TWILIO_SANDBOX_ALLOWED_TO to be configured."
+    );
+  }
+  const recipients = value.split(",").map((number) => number.trim());
+  if (recipients.some((number) => !number)) {
+    throw new Error("TWILIO_SANDBOX_ALLOWED_TO contains an invalid entry.");
+  }
+  return new Set(recipients.map(normalizeWhatsAppAddress));
+}
+
+function getTwilioConfig(env = process.env) {
+  const accountSid = env.TWILIO_ACCOUNT_SID;
+  const authToken = env.TWILIO_AUTH_TOKEN;
+  const configuredFrom = env.TWILIO_WHATSAPP_FROM;
+  if (!accountSid || !authToken || !configuredFrom) {
     throw new Error(
       "Twilio configuration is incomplete. Check TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, and TWILIO_WHATSAPP_FROM."
     );
   }
-  return { accountSid, authToken, from: normalizeWhatsAppAddress(from) };
+  const from = normalizeWhatsAppAddress(configuredFrom);
+  const sandboxMode = env.TWILIO_SANDBOX_TEST_MODE === "1";
+  if (from === TWILIO_SANDBOX_SENDER || sandboxMode) {
+    if (!sandboxMode) {
+      throw new Error(
+        "Twilio Sandbox sending is disabled; set TWILIO_SANDBOX_TEST_MODE=1 for an explicitly initiated test."
+      );
+    }
+    if (!env.TWILIO_SANDBOX_EXPECTED_FROM) {
+      throw new Error(
+        "Sandbox sending requires TWILIO_SANDBOX_EXPECTED_FROM."
+      );
+    }
+    const expectedFrom = normalizeWhatsAppAddress(
+      env.TWILIO_SANDBOX_EXPECTED_FROM
+    );
+    if (
+      expectedFrom !== TWILIO_SANDBOX_SENDER ||
+      from !== expectedFrom
+    ) {
+      throw new Error(
+        "Configured Twilio sender does not match the expected Sandbox sender."
+      );
+    }
+    return {
+      accountSid,
+      authToken,
+      from,
+      sandboxMode: true,
+      allowedRecipients: parseAllowedSandboxRecipients(
+        env.TWILIO_SANDBOX_ALLOWED_TO
+      ),
+    };
+  }
+  return { accountSid, authToken, from, sandboxMode: false };
 }
 
 function normalizeWhatsAppAddress(address) {
@@ -28,13 +76,22 @@ async function sendTwilioWhatsAppText(to, body, clientOverride) {
     throw new Error("Message text is required.");
   }
   const config = getTwilioConfig();
+  const recipient = normalizeWhatsAppAddress(to);
+  if (
+    config.sandboxMode &&
+    !config.allowedRecipients.has(recipient)
+  ) {
+    throw new Error(
+      "Recipient is not included in TWILIO_SANDBOX_ALLOWED_TO."
+    );
+  }
   const client =
     clientOverride || twilio(config.accountSid, config.authToken);
 
   try {
     const message = await client.messages.create({
       from: config.from,
-      to: normalizeWhatsAppAddress(to),
+      to: recipient,
       body,
     });
     if (!message || typeof message.sid !== "string" || !message.sid) {
@@ -43,7 +100,7 @@ async function sendTwilioWhatsAppText(to, body, clientOverride) {
     return {
       sid: message.sid,
       status: message.status || "accepted",
-      to: message.to || normalizeWhatsAppAddress(to),
+      to: message.to || recipient,
       from: message.from || config.from,
     };
   } catch (error) {
@@ -51,7 +108,9 @@ async function sendTwilioWhatsAppText(to, body, clientOverride) {
       throw error;
     }
     const code = error && Number.isInteger(error.code) ? ` (Twilio ${error.code})` : "";
-    throw new Error(`Twilio WhatsApp message request failed${code}.`);
+    throw new Error(`Twilio WhatsApp message request failed${code}.`, {
+      cause: error,
+    });
   }
 }
 

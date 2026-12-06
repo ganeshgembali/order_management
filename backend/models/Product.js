@@ -100,6 +100,29 @@ const productSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    embeddingSourceHash: {
+      type: String,
+      default: null,
+      select: false,
+    },
+    embeddingStatus: {
+      type: String,
+      enum: ["PENDING", "READY", "FAILED"],
+      default: "PENDING",
+    },
+    embeddingError: {
+      type: String,
+      default: null,
+    },
+    embeddingAttempts: {
+      type: Number,
+      min: 0,
+      default: 0,
+    },
+    embeddingLastAttemptAt: {
+      type: Date,
+      default: null,
+    },
     searchableText: {
       type: String,
       default: "",

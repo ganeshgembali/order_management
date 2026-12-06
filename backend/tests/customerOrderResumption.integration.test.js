@@ -2,6 +2,19 @@ require("dotenv").config({
   path: require("node:path").resolve(__dirname, "..", ".env"),
 });
 
+const {
+  parseMongoTestUri,
+  assertOwnedTestDatabase,
+} = require("../config/testMongoConfig");
+const integrationEnabled =
+  process.env.RUN_ORDER_WORKFLOW_INTEGRATION === "1";
+const integrationMongoConfig = integrationEnabled
+  ? parseMongoTestUri(process.env.TEST_MONGO_URI, {
+      expectedDatabaseName: process.env.TEST_MONGO_EXPECTED_DATABASE,
+      allowedHostname: process.env.TEST_MONGO_ALLOWED_HOSTNAME,
+    })
+  : null;
+
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
 const { after, before, beforeEach, describe, test } = require("node:test");
@@ -20,49 +33,33 @@ const {
   parseTwilioForm,
   processTwilioIncomingMessage,
 } = require("../controllers/twilioWebhookController");
-const { sendTwilioWhatsAppText } = require("../services/twilioWhatsAppService");
 
-const integrationEnabled =
-  process.env.RUN_ORDER_WORKFLOW_INTEGRATION === "1";
 const twilioEnvironment = {};
+const TEST_DATABASE_MARKER = "__order_workflow_test_owner";
+const TEST_DATABASE_LOCK_ID = "workflow-test-owner";
+const integrationRunId = crypto.randomUUID();
+const applicationModels = [Customer, Conversation, Message, Order, Product];
 const twilioTestSettings = {
   TWILIO_ACCOUNT_SID: "test-account-sid",
   TWILIO_AUTH_TOKEN: "integration-test-token",
   TWILIO_WHATSAPP_FROM: "whatsapp:+14155238886",
 };
 
-function isolatedMongoUri() {
-  const configuredUri = process.env.TEST_MONGO_URI ||
-    process.env.MONGO_URI ||
-    process.env.MONGODB_URI;
-  if (!configuredUri) {
-    throw new Error("MongoDB integration URI is not configured.");
-  }
-  const uri = new URL(configuredUri);
-  uri.pathname = `/order_workflow_it_${process.pid}_${Date.now()}`;
-  return uri.toString();
-}
-
 function createSender() {
   const sentMessages = [];
   let sequence = 0;
-  const client = {
-    messages: {
-      create: async (payload) => {
-        sequence += 1;
-        const sid = `SM-IT-${sequence}`;
-        sentMessages.push({ ...payload, sid });
-        return {
-          sid,
-          status: "queued",
-          to: payload.to,
-          from: payload.from,
-        };
-      },
-    },
+  const sendTwilio = async (to, text) => {
+    sequence += 1;
+    const message = {
+      sid: `SM-IT-${sequence}`,
+      status: "queued",
+      to: `whatsapp:${String(to).replace(/^whatsapp:/i, "")}`,
+      from: "whatsapp:+14155238886",
+      body: text,
+    };
+    sentMessages.push(message);
+    return message;
   };
-  const sendTwilio = (to, text) =>
-    sendTwilioWhatsAppText(to, text, client);
   return {
     sentMessages,
     sendTwilio,
@@ -142,8 +139,86 @@ describe(
   { skip: !integrationEnabled },
   () => {
     let connected = false;
+    let ownsTestDatabase = false;
     let sender;
     let product;
+
+    async function acquireTestDatabaseOwnership() {
+      assertOwnedTestDatabase(
+        mongoose.connection.name,
+        integrationMongoConfig.databaseName
+      );
+      const database = mongoose.connection.db;
+      const expectedCollections = new Set([
+        ...applicationModels.map((model) => model.collection.name),
+        TEST_DATABASE_MARKER,
+      ]);
+      const collections = await database
+        .listCollections({}, { nameOnly: true })
+        .toArray();
+      const unexpected = collections.find(
+        (collection) => !expectedCollections.has(collection.name)
+      );
+      if (unexpected) {
+        throw new Error(
+          "Refusing to use a test database containing an unexpected collection."
+        );
+      }
+
+      for (const model of applicationModels) {
+        if (
+          collections.some(
+            (collection) => collection.name === model.collection.name
+          ) &&
+          (await database.collection(model.collection.name).countDocuments({})) > 0
+        ) {
+          throw new Error(
+            "Refusing to use a test database containing existing application data."
+          );
+        }
+      }
+      if (
+        collections.some(
+          (collection) => collection.name === TEST_DATABASE_MARKER
+        ) &&
+        (await database.collection(TEST_DATABASE_MARKER).countDocuments({})) > 0
+      ) {
+        throw new Error(
+          "Refusing to use a test database containing an existing ownership marker."
+        );
+      }
+
+      try {
+        await database
+          .collection(TEST_DATABASE_MARKER)
+          .insertOne({ _id: TEST_DATABASE_LOCK_ID, runId: integrationRunId });
+      } catch (error) {
+        if (error && error.code === 11000) {
+          throw new Error(
+            "Refusing to use a test database that is already owned by another run."
+          );
+        }
+        throw new Error(
+          "Unable to acquire the test database ownership lock; verify database-scoped write permission."
+        );
+      }
+      ownsTestDatabase = true;
+    }
+
+    async function assertTestDatabaseOwnership() {
+      assertOwnedTestDatabase(
+        mongoose.connection.name,
+        integrationMongoConfig.databaseName
+      );
+      const marker = await mongoose.connection.db
+        .collection(TEST_DATABASE_MARKER)
+        .findOne({ _id: TEST_DATABASE_LOCK_ID, runId: integrationRunId });
+      if (!marker) {
+        throw new Error(
+          "Refusing to modify a test database without this run's ownership lock."
+        );
+      }
+    }
 
     before(async () => {
       for (const [key, value] of Object.entries(twilioTestSettings)) {
@@ -151,10 +226,17 @@ describe(
         process.env[key] = value;
       }
 
-      await mongoose.connect(isolatedMongoUri(), {
-        serverSelectionTimeoutMS: 15000,
-      });
+      try {
+        await mongoose.connect(integrationMongoConfig.uri, {
+          serverSelectionTimeoutMS: 15000,
+        });
+      } catch (error) {
+        throw new Error(
+          `Unable to connect to the configured test MongoDB (${error instanceof Error ? error.name : "UnknownError"}).`
+        );
+      }
       connected = true;
+      await acquireTestDatabaseOwnership();
       await Promise.all([
         Customer.init(),
         Conversation.init(),
@@ -166,24 +248,36 @@ describe(
     });
 
     after(async () => {
-      if (connected) {
-        await mongoose.connection.dropDatabase();
-        await mongoose.disconnect();
-      }
-      for (const key of Object.keys(twilioTestSettings)) {
-        if (twilioEnvironment[key] === undefined) delete process.env[key];
-        else process.env[key] = twilioEnvironment[key];
+      try {
+        if (connected) {
+          try {
+            if (ownsTestDatabase) {
+              await assertTestDatabaseOwnership();
+              await Promise.all(
+                applicationModels.map((model) => model.deleteMany({}))
+              );
+              await mongoose.connection.db
+                .collection(TEST_DATABASE_MARKER)
+                .deleteOne({
+                  _id: TEST_DATABASE_LOCK_ID,
+                  runId: integrationRunId,
+                });
+            }
+          } finally {
+            await mongoose.disconnect();
+          }
+        }
+      } finally {
+        for (const key of Object.keys(twilioTestSettings)) {
+          if (twilioEnvironment[key] === undefined) delete process.env[key];
+          else process.env[key] = twilioEnvironment[key];
+        }
       }
     });
 
     beforeEach(async () => {
-      await Promise.all([
-        Customer.deleteMany({}),
-        Conversation.deleteMany({}),
-        Message.deleteMany({}),
-        Order.deleteMany({}),
-        Product.deleteMany({}),
-      ]);
+      await assertTestDatabaseOwnership();
+      await Promise.all(applicationModels.map((model) => model.deleteMany({})));
       sender = createSender();
       product = await seedProduct();
     });
