@@ -117,7 +117,14 @@ const conversationSchema = new mongoose.Schema(
       type: {
         kind: {
           type: String,
-          enum: ["PRODUCT_VARIANT", "UNIT", "QUANTITY", "STOCK", null],
+          enum: [
+            "PRODUCT_NAME",
+            "PRODUCT_VARIANT",
+            "UNIT",
+            "QUANTITY",
+            "STOCK",
+            null,
+          ],
           default: null,
         },
         itemIndex: {

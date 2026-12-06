@@ -6,7 +6,8 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
-    "test": "node --test"
+    "test": "node --test",
+    "import:sample-catalogue": "node scripts/importSampleCatalogue.js"
   },
   "engines": {
     "node": ">=20"

@@ -67,6 +67,10 @@ test("conversation drafts accept extracted pack sizes and keep them matchable", 
         packSize: "12-pack",
       },
     ],
+    pendingClarification: {
+      kind: "PRODUCT_NAME",
+      itemIndex: 0,
+    },
   });
 
   assert.equal(conversation.validateSync(), undefined);

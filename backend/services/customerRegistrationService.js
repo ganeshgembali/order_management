@@ -420,8 +420,12 @@ function hasOrderText(message) {
 
 async function handleIncomingCustomerMessage(
   message,
-  sendText = sendWhatsAppText
+  sendText = sendWhatsAppText,
+  dependencies = {}
 ) {
+  const extract = dependencies.extractOrder || extractOrder;
+  const matchItem = dependencies.matchExtractedItem || matchExtractedItem;
+
   if (!message.senderPhone) {
     console.warn("Cannot identify a WhatsApp customer without a sender number.");
     return;
@@ -507,7 +511,7 @@ async function handleIncomingCustomerMessage(
       if (!originalMessage) {
         throw new Error("The original order message could not be found.");
       }
-      await handleIncomingCustomerMessage(originalMessage, sendText);
+      await handleIncomingCustomerMessage(originalMessage, sendText, dependencies);
       return;
     }
 
@@ -579,7 +583,7 @@ async function handleIncomingCustomerMessage(
         for (let index = 0; index < conversation.draftItems.length; index += 1) {
           const draftItem = conversation.draftItems[index];
           if (draftItem.selectedProductId) continue;
-          const match = await matchExtractedItem(draftItem);
+          const match = await matchItem(draftItem);
           draftItem.candidates = match.candidates || [];
           draftItem.candidateProductIds = (
             match.candidates || []
@@ -623,6 +627,14 @@ async function handleIncomingCustomerMessage(
         return;
       }
 
+      if (
+        pending.kind === "PRODUCT_VARIANT" &&
+        (!Array.isArray(pending.candidates) || pending.candidates.length === 0)
+      ) {
+        pending.kind = "PRODUCT_NAME";
+        conversation.pendingClarification = pending;
+      }
+
       if (pending.kind === "PRODUCT_VARIANT") {
         const candidate = findCandidateReply(
           message.text,
@@ -642,6 +654,88 @@ async function handleIncomingCustomerMessage(
           Number.isInteger(pending.itemIndex) ? pending.itemIndex : 0;
         conversation.draftItems[itemIndex].selectedProductId =
           candidate.productId;
+        conversation.pendingClarification = null;
+        conversation.state = "EXTRACTING_ORDER";
+        await conversation.save();
+        await processMatchedDraftItems({
+          customer,
+          conversation,
+          message,
+          sendText,
+        });
+        return;
+      }
+
+      if (pending.kind === "PRODUCT_NAME") {
+        const itemIndex =
+          Number.isInteger(pending.itemIndex) ? pending.itemIndex : 0;
+        const draftItem = conversation.draftItems[itemIndex];
+        if (!draftItem) {
+          throw new Error("The product clarification item could not be found.");
+        }
+
+        draftItem.requestedName = message.text.trim();
+        draftItem.brand = null;
+        draftItem.packSize = null;
+        draftItem.selectedProductId = null;
+        draftItem.candidates = [];
+        draftItem.candidateProductIds = [];
+        draftItem.matchScore = null;
+
+        const match = await matchItem(draftItem);
+        draftItem.candidates = match.candidates || [];
+        draftItem.candidateProductIds = draftItem.candidates.map(
+          (candidate) => candidate.productId
+        );
+
+        if (match.status === "NO_MATCH") {
+          conversation.pendingClarification = {
+            kind: "PRODUCT_NAME",
+            itemIndex,
+            candidates: [],
+          };
+          conversation.state = "PRODUCT_CLARIFICATION";
+          await conversation.save();
+          await sendAndSaveText(
+            customer.whatsappPhone,
+            `I still could not find "${draftItem.requestedName}" in the catalogue. Please check the product name or provide its brand.`,
+            customer,
+            conversation,
+            sendText
+          );
+          return;
+        }
+
+        if (match.status === "AMBIGUOUS") {
+          conversation.pendingClarification = {
+            kind: "PRODUCT_VARIANT",
+            itemIndex,
+            candidates: match.candidates,
+          };
+          conversation.state = "PRODUCT_CLARIFICATION";
+          await conversation.save();
+          const choices = match.candidates
+            .map(
+              (candidate, candidateIndex) =>
+                `${candidateIndex + 1}. ${candidate.productName}`
+            )
+            .join("\n");
+          await sendAndSaveText(
+            customer.whatsappPhone,
+            `Which ${draftItem.requestedName} do you need?\n${choices}`,
+            customer,
+            conversation,
+            sendText
+          );
+          return;
+        }
+
+        draftItem.selectedProductId = match.selectedProductId;
+        draftItem.matchScore =
+          draftItem.candidates[0] ? draftItem.candidates[0].score : null;
+        if (!draftItem.unit && draftItem.candidates[0]) {
+          draftItem.unit = draftItem.candidates[0].unit;
+        }
         conversation.pendingClarification = null;
         conversation.state = "EXTRACTING_ORDER";
         await conversation.save();
@@ -686,7 +780,7 @@ async function handleIncomingCustomerMessage(
 
     if (hasOrderText(message) && typeof message.text === "string") {
       try {
-        const extraction = await extractOrder(message.text);
+        const extraction = await extract(message.text);
         if (
           extraction.intent !== "PLACE_ORDER" ||
           extraction.items.length === 0
@@ -742,7 +836,7 @@ async function handleIncomingCustomerMessage(
 
         for (let index = 0; index < conversation.draftItems.length; index += 1) {
           const draftItem = conversation.draftItems[index];
-          const match = await matchExtractedItem(draftItem);
+          const match = await matchItem(draftItem);
           draftItem.candidates = match.candidates || [];
           draftItem.candidateProductIds = (
             match.candidates || []
@@ -751,7 +845,7 @@ async function handleIncomingCustomerMessage(
           if (match.status === "NO_MATCH") {
             conversation.state = "PRODUCT_CLARIFICATION";
             conversation.pendingClarification = {
-              kind: "PRODUCT_VARIANT",
+              kind: "PRODUCT_NAME",
               itemIndex: index,
               candidates: [],
             };
@@ -860,7 +954,7 @@ async function handleIncomingCustomerMessage(
     if (!originalMessage || String(originalMessage._id) === String(message._id)) {
       throw new Error("The original order message could not be found.");
     }
-    await handleIncomingCustomerMessage(originalMessage, sendText);
+    await handleIncomingCustomerMessage(originalMessage, sendText, dependencies);
     return;
   }
 

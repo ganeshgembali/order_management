@@ -1,0 +1,1314 @@
+[
+  {
+    "name": "Basmati Rice 25kg Bag",
+    "productCode": "RICE-BAS-25",
+    "aliases": [
+      "basmati rice",
+      "rice bag",
+      "long grain rice"
+    ],
+    "multilingualAliases": [],
+    "description": "Premium long-grain basmati rice in a 25 kg bag",
+    "category": "Grains",
+    "brand": "India Gate",
+    "packSize": 25,
+    "unit": "bag",
+    "price": 1450,
+    "stock": 40,
+    "reorderLevel": 8,
+    "isActive": true
+  },
+  {
+    "name": "Sona Masoori Rice 25kg Bag",
+    "productCode": "RICE-SM-25",
+    "aliases": [
+      "sona masoori",
+      "sona rice",
+      "rice bag"
+    ],
+    "multilingualAliases": [],
+    "description": "Sona Masoori rice in a 25 kg bag",
+    "category": "Grains",
+    "brand": "Generic",
+    "packSize": 25,
+    "unit": "bag",
+    "price": 1250,
+    "stock": 55,
+    "reorderLevel": 11,
+    "isActive": true
+  },
+  {
+    "name": "Ponni Rice 25kg Bag",
+    "productCode": "RICE-PON-25",
+    "aliases": [
+      "ponni rice",
+      "ponni biyyam"
+    ],
+    "multilingualAliases": [],
+    "description": "Ponni rice in a 25 kg bag",
+    "category": "Grains",
+    "brand": "Generic",
+    "packSize": 25,
+    "unit": "bag",
+    "price": 1325,
+    "stock": 35,
+    "reorderLevel": 7,
+    "isActive": true
+  },
+  {
+    "name": "Idli Rice 25kg Bag",
+    "productCode": "RICE-IDL-25",
+    "aliases": [
+      "idli rice",
+      "idli biyyam"
+    ],
+    "multilingualAliases": [],
+    "description": "Rice suitable for idli batter in a 25 kg bag",
+    "category": "Grains",
+    "brand": "Generic",
+    "packSize": 25,
+    "unit": "bag",
+    "price": 1150,
+    "stock": 30,
+    "reorderLevel": 6,
+    "isActive": true
+  },
+  {
+    "name": "Raw Rice 25kg Bag",
+    "productCode": "RICE-RAW-25",
+    "aliases": [
+      "raw rice",
+      "white rice",
+      "rice sack"
+    ],
+    "multilingualAliases": [],
+    "description": "Raw rice in a 25 kg bag",
+    "category": "Grains",
+    "brand": "Generic",
+    "packSize": 25,
+    "unit": "bag",
+    "price": 1100,
+    "stock": 45,
+    "reorderLevel": 9,
+    "isActive": true
+  },
+  {
+    "name": "Wheat Atta 10kg Bag",
+    "productCode": "ATTA-WHT-10",
+    "aliases": [
+      "atta",
+      "wheat flour",
+      "chapati flour"
+    ],
+    "multilingualAliases": [],
+    "description": "Whole wheat flour in a 10 kg bag",
+    "category": "Flour and Grains",
+    "brand": "Aashirvaad",
+    "packSize": 10,
+    "unit": "bag",
+    "price": 420,
+    "stock": 50,
+    "reorderLevel": 10,
+    "isActive": true
+  },
+  {
+    "name": "Maida 10kg Bag",
+    "productCode": "FLOUR-MAI-10",
+    "aliases": [
+      "maida",
+      "all purpose flour",
+      "white flour"
+    ],
+    "multilingualAliases": [],
+    "description": "Refined wheat flour in a 10 kg bag",
+    "category": "Flour and Grains",
+    "brand": "Generic",
+    "packSize": 10,
+    "unit": "bag",
+    "price": 390,
+    "stock": 35,
+    "reorderLevel": 7,
+    "isActive": true
+  },
+  {
+    "name": "Besan 10kg Bag",
+    "productCode": "FLOUR-BES-10",
+    "aliases": [
+      "besan",
+      "gram flour",
+      "chickpea flour"
+    ],
+    "multilingualAliases": [],
+    "description": "Gram flour in a 10 kg bag",
+    "category": "Flour and Grains",
+    "brand": "Generic",
+    "packSize": 10,
+    "unit": "bag",
+    "price": 850,
+    "stock": 25,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Rava Sooji 10kg Bag",
+    "productCode": "GRAIN-RAV-10",
+    "aliases": [
+      "rava",
+      "sooji",
+      "semolina"
+    ],
+    "multilingualAliases": [],
+    "description": "Semolina in a 10 kg bag",
+    "category": "Flour and Grains",
+    "brand": "Generic",
+    "packSize": 10,
+    "unit": "bag",
+    "price": 480,
+    "stock": 30,
+    "reorderLevel": 6,
+    "isActive": true
+  },
+  {
+    "name": "Poha 10kg Bag",
+    "productCode": "GRAIN-POH-10",
+    "aliases": [
+      "poha",
+      "flattened rice",
+      "atukulu"
+    ],
+    "multilingualAliases": [],
+    "description": "Flattened rice in a 10 kg bag",
+    "category": "Flour and Grains",
+    "brand": "Generic",
+    "packSize": 10,
+    "unit": "bag",
+    "price": 560,
+    "stock": 25,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Toor Dal 25kg Bag",
+    "productCode": "DAL-TOOR-25",
+    "aliases": [
+      "toor dal",
+      "arhar dal",
+      "kandi pappu"
+    ],
+    "multilingualAliases": [],
+    "description": "Toor dal in a 25 kg bag",
+    "category": "Pulses and Lentils",
+    "brand": "Generic",
+    "packSize": 25,
+    "unit": "bag",
+    "price": 2850,
+    "stock": 25,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Moong Dal 25kg Bag",
+    "productCode": "DAL-MOONG-25",
+    "aliases": [
+      "moong dal",
+      "pesara pappu",
+      "green gram dal"
+    ],
+    "multilingualAliases": [],
+    "description": "Split moong dal in a 25 kg bag",
+    "category": "Pulses and Lentils",
+    "brand": "Generic",
+    "packSize": 25,
+    "unit": "bag",
+    "price": 2600,
+    "stock": 20,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Chana Dal 25kg Bag",
+    "productCode": "DAL-CHANA-25",
+    "aliases": [
+      "chana dal",
+      "senaga pappu",
+      "bengal gram"
+    ],
+    "multilingualAliases": [],
+    "description": "Chana dal in a 25 kg bag",
+    "category": "Pulses and Lentils",
+    "brand": "Generic",
+    "packSize": 25,
+    "unit": "bag",
+    "price": 2050,
+    "stock": 30,
+    "reorderLevel": 6,
+    "isActive": true
+  },
+  {
+    "name": "Urad Dal 25kg Bag",
+    "productCode": "DAL-URAD-25",
+    "aliases": [
+      "urad dal",
+      "minapa pappu",
+      "black gram dal"
+    ],
+    "multilingualAliases": [],
+    "description": "Urad dal in a 25 kg bag",
+    "category": "Pulses and Lentils",
+    "brand": "Generic",
+    "packSize": 25,
+    "unit": "bag",
+    "price": 2750,
+    "stock": 18,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Masoor Dal 25kg Bag",
+    "productCode": "DAL-MASOOR-25",
+    "aliases": [
+      "masoor dal",
+      "red lentils"
+    ],
+    "multilingualAliases": [],
+    "description": "Masoor dal in a 25 kg bag",
+    "category": "Pulses and Lentils",
+    "brand": "Generic",
+    "packSize": 25,
+    "unit": "bag",
+    "price": 2200,
+    "stock": 22,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Sunflower Oil 15L Tin",
+    "productCode": "OIL-SUN-15",
+    "aliases": [
+      "sunflower oil",
+      "oil tin",
+      "15 litre oil"
+    ],
+    "multilingualAliases": [],
+    "description": "Sunflower cooking oil in a 15 litre tin",
+    "category": "Cooking Oil",
+    "brand": "Fortune",
+    "packSize": 15,
+    "unit": "tin",
+    "price": 2250,
+    "stock": 20,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Refined Palm Oil 15L Tin",
+    "productCode": "OIL-PALM-15",
+    "aliases": [
+      "palm oil",
+      "refined oil",
+      "15l oil tin"
+    ],
+    "multilingualAliases": [],
+    "description": "Refined palm cooking oil in a 15 litre tin",
+    "category": "Cooking Oil",
+    "brand": "Generic",
+    "packSize": 15,
+    "unit": "tin",
+    "price": 1950,
+    "stock": 18,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Groundnut Oil 5L Jar",
+    "productCode": "OIL-GND-5",
+    "aliases": [
+      "groundnut oil",
+      "peanut oil",
+      "5 litre oil"
+    ],
+    "multilingualAliases": [],
+    "description": "Groundnut cooking oil in a 5 litre jar",
+    "category": "Cooking Oil",
+    "brand": "Generic",
+    "packSize": 5,
+    "unit": "jar",
+    "price": 950,
+    "stock": 16,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Mustard Oil 5L Jar",
+    "productCode": "OIL-MUS-5",
+    "aliases": [
+      "mustard oil",
+      "sarson oil"
+    ],
+    "multilingualAliases": [],
+    "description": "Mustard cooking oil in a 5 litre jar",
+    "category": "Cooking Oil",
+    "brand": "Generic",
+    "packSize": 5,
+    "unit": "jar",
+    "price": 780,
+    "stock": 14,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Coconut Oil 1L Bottle",
+    "productCode": "OIL-COC-1",
+    "aliases": [
+      "coconut oil",
+      "1 litre coconut oil"
+    ],
+    "multilingualAliases": [],
+    "description": "Coconut oil in a 1 litre bottle",
+    "category": "Cooking Oil",
+    "brand": "Parachute",
+    "packSize": 1,
+    "unit": "bottle",
+    "price": 190,
+    "stock": 40,
+    "reorderLevel": 8,
+    "isActive": true
+  },
+  {
+    "name": "Ghee 1L Tin",
+    "productCode": "DAIRY-GHEE-1",
+    "aliases": [
+      "ghee",
+      "cow ghee",
+      "clarified butter"
+    ],
+    "multilingualAliases": [],
+    "description": "Ghee in a 1 litre tin",
+    "category": "Dairy Products",
+    "brand": "Amul",
+    "packSize": 1,
+    "unit": "tin",
+    "price": 620,
+    "stock": 22,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Turmeric Powder 1kg Pouch",
+    "productCode": "SPC-TUR-1",
+    "aliases": [
+      "turmeric",
+      "pasupu",
+      "haldi powder"
+    ],
+    "multilingualAliases": [],
+    "description": "Turmeric powder in a 1 kg pouch",
+    "category": "Spices",
+    "brand": "Generic",
+    "packSize": 1,
+    "unit": "pouch",
+    "price": 175,
+    "stock": 45,
+    "reorderLevel": 9,
+    "isActive": true
+  },
+  {
+    "name": "Red Chilli Powder 1kg Pouch",
+    "productCode": "SPC-CHL-1",
+    "aliases": [
+      "chilli powder",
+      "mirchi powder",
+      "red chilli"
+    ],
+    "multilingualAliases": [],
+    "description": "Red chilli powder in a 1 kg pouch",
+    "category": "Spices",
+    "brand": "Generic",
+    "packSize": 1,
+    "unit": "pouch",
+    "price": 260,
+    "stock": 35,
+    "reorderLevel": 7,
+    "isActive": true
+  },
+  {
+    "name": "Coriander Powder 1kg Pouch",
+    "productCode": "SPC-COR-1",
+    "aliases": [
+      "coriander powder",
+      "dhaniya powder",
+      "dhania"
+    ],
+    "multilingualAliases": [],
+    "description": "Coriander powder in a 1 kg pouch",
+    "category": "Spices",
+    "brand": "Generic",
+    "packSize": 1,
+    "unit": "pouch",
+    "price": 190,
+    "stock": 30,
+    "reorderLevel": 6,
+    "isActive": true
+  },
+  {
+    "name": "Cumin Seeds 1kg Pouch",
+    "productCode": "SPC-CUM-1",
+    "aliases": [
+      "cumin",
+      "jeera",
+      "jeelakarra"
+    ],
+    "multilingualAliases": [],
+    "description": "Cumin seeds in a 1 kg pouch",
+    "category": "Spices",
+    "brand": "Generic",
+    "packSize": 1,
+    "unit": "pouch",
+    "price": 390,
+    "stock": 20,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Mustard Seeds 1kg Pouch",
+    "productCode": "SPC-MUS-1",
+    "aliases": [
+      "mustard seeds",
+      "rai",
+      "avalu"
+    ],
+    "multilingualAliases": [],
+    "description": "Mustard seeds in a 1 kg pouch",
+    "category": "Spices",
+    "brand": "Generic",
+    "packSize": 1,
+    "unit": "pouch",
+    "price": 160,
+    "stock": 25,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Black Pepper 500g Pouch",
+    "productCode": "SPC-PEP-500",
+    "aliases": [
+      "black pepper",
+      "pepper seeds",
+      "kali mirch"
+    ],
+    "multilingualAliases": [],
+    "description": "Black pepper in a 500 g pouch",
+    "category": "Spices",
+    "brand": "Generic",
+    "packSize": 500,
+    "unit": "pouch",
+    "price": 420,
+    "stock": 12,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Garam Masala 500g Pouch",
+    "productCode": "SPC-GAR-500",
+    "aliases": [
+      "garam masala",
+      "masala powder"
+    ],
+    "multilingualAliases": [],
+    "description": "Garam masala in a 500 g pouch",
+    "category": "Spices",
+    "brand": "Generic",
+    "packSize": 500,
+    "unit": "pouch",
+    "price": 280,
+    "stock": 18,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Sambar Powder 1kg Pouch",
+    "productCode": "SPC-SAM-1",
+    "aliases": [
+      "sambar powder",
+      "sambar masala"
+    ],
+    "multilingualAliases": [],
+    "description": "Sambar powder in a 1 kg pouch",
+    "category": "Spices",
+    "brand": "Generic",
+    "packSize": 1,
+    "unit": "pouch",
+    "price": 240,
+    "stock": 20,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Maggi 12-pack Box",
+    "productCode": "NOOD-MAG-12",
+    "aliases": [
+      "maggi box",
+      "maggi noodles",
+      "12 pack maggi"
+    ],
+    "multilingualAliases": [],
+    "description": "Box containing 12 packs of Maggi noodles",
+    "category": "Instant Food",
+    "brand": "Maggi",
+    "packSize": 12,
+    "unit": "box",
+    "price": 150,
+    "stock": 50,
+    "reorderLevel": 10,
+    "isActive": true
+  },
+  {
+    "name": "YiPPee Noodles 12-pack Box",
+    "productCode": "NOOD-YIP-12",
+    "aliases": [
+      "yippee noodles",
+      "instant noodles box"
+    ],
+    "multilingualAliases": [],
+    "description": "Box containing 12 packs of instant noodles",
+    "category": "Instant Food",
+    "brand": "Sunfeast",
+    "packSize": 12,
+    "unit": "box",
+    "price": 145,
+    "stock": 28,
+    "reorderLevel": 6,
+    "isActive": true
+  },
+  {
+    "name": "Pasta 5kg Pack",
+    "productCode": "SNK-PAS-5",
+    "aliases": [
+      "pasta",
+      "macaroni",
+      "penne pasta"
+    ],
+    "multilingualAliases": [],
+    "description": "Assorted dry pasta in a 5 kg pack",
+    "category": "Instant Food",
+    "brand": "Generic",
+    "packSize": 5,
+    "unit": "pack",
+    "price": 520,
+    "stock": 20,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Vermicelli 5kg Pack",
+    "productCode": "SNK-VER-5",
+    "aliases": [
+      "vermicelli",
+      "semiya",
+      "seviyan"
+    ],
+    "multilingualAliases": [],
+    "description": "Roasted vermicelli in a 5 kg pack",
+    "category": "Instant Food",
+    "brand": "Generic",
+    "packSize": 5,
+    "unit": "pack",
+    "price": 410,
+    "stock": 18,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Parle-G Biscuits 100-pack Carton",
+    "productCode": "BIS-PG-100",
+    "aliases": [
+      "parle g",
+      "glucose biscuits",
+      "parle biscuit carton"
+    ],
+    "multilingualAliases": [],
+    "description": "Carton containing 100 small packs of Parle-G biscuits",
+    "category": "Biscuits",
+    "brand": "Parle",
+    "packSize": 100,
+    "unit": "carton",
+    "price": 520,
+    "stock": 25,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Marie Biscuits 60-pack Carton",
+    "productCode": "BIS-MAR-60",
+    "aliases": [
+      "marie biscuit",
+      "marie gold",
+      "biscuit carton"
+    ],
+    "multilingualAliases": [],
+    "description": "Carton containing 60 packs of Marie biscuits",
+    "category": "Biscuits",
+    "brand": "Britannia",
+    "packSize": 60,
+    "unit": "carton",
+    "price": 690,
+    "stock": 18,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Cream Biscuits 48-pack Carton",
+    "productCode": "BIS-CRM-48",
+    "aliases": [
+      "cream biscuit",
+      "cream biscuits carton"
+    ],
+    "multilingualAliases": [],
+    "description": "Carton containing 48 packs of cream biscuits",
+    "category": "Biscuits",
+    "brand": "Sunfeast",
+    "packSize": 48,
+    "unit": "carton",
+    "price": 580,
+    "stock": 20,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Potato Chips 48-pack Carton",
+    "productCode": "SNK-CHP-48",
+    "aliases": [
+      "chips carton",
+      "potato chips",
+      "lays carton"
+    ],
+    "multilingualAliases": [],
+    "description": "Carton containing 48 packets of potato chips",
+    "category": "Snacks",
+    "brand": "Lay's",
+    "packSize": 48,
+    "unit": "carton",
+    "price": 720,
+    "stock": 16,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Mixture Snack 5kg Pack",
+    "productCode": "SNK-MIX-5",
+    "aliases": [
+      "mixture",
+      "kara mixture",
+      "namkeen"
+    ],
+    "multilingualAliases": [],
+    "description": "Savory mixture snack in a 5 kg pack",
+    "category": "Snacks",
+    "brand": "Generic",
+    "packSize": 5,
+    "unit": "pack",
+    "price": 650,
+    "stock": 15,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Peanuts 5kg Bag",
+    "productCode": "SNK-PNT-5",
+    "aliases": [
+      "groundnuts",
+      "peanuts",
+      "verusenaga"
+    ],
+    "multilingualAliases": [],
+    "description": "Roasted peanuts in a 5 kg bag",
+    "category": "Snacks",
+    "brand": "Generic",
+    "packSize": 5,
+    "unit": "bag",
+    "price": 560,
+    "stock": 20,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Roasted Chana 5kg Bag",
+    "productCode": "SNK-CHN-5",
+    "aliases": [
+      "roasted chana",
+      "putnalu",
+      "roasted gram"
+    ],
+    "multilingualAliases": [],
+    "description": "Roasted gram in a 5 kg bag",
+    "category": "Snacks",
+    "brand": "Generic",
+    "packSize": 5,
+    "unit": "bag",
+    "price": 490,
+    "stock": 18,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Tea Powder 1kg Pack",
+    "productCode": "BEV-TEA-1",
+    "aliases": [
+      "tea powder",
+      "chai patti",
+      "tea leaves"
+    ],
+    "multilingualAliases": [],
+    "description": "Tea powder in a 1 kg pack",
+    "category": "Beverages",
+    "brand": "Tata Tea",
+    "packSize": 1,
+    "unit": "pack",
+    "price": 480,
+    "stock": 30,
+    "reorderLevel": 6,
+    "isActive": true
+  },
+  {
+    "name": "Instant Coffee 500g Jar",
+    "productCode": "BEV-COF-500",
+    "aliases": [
+      "instant coffee",
+      "coffee powder",
+      "nescafe"
+    ],
+    "multilingualAliases": [],
+    "description": "Instant coffee in a 500 g jar",
+    "category": "Beverages",
+    "brand": "Nescafe",
+    "packSize": 500,
+    "unit": "jar",
+    "price": 650,
+    "stock": 14,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Coffee Sachets 100-pack Carton",
+    "productCode": "BEV-CS-100",
+    "aliases": [
+      "coffee sachets",
+      "coffee pouch carton"
+    ],
+    "multilingualAliases": [],
+    "description": "Carton containing 100 single-serve coffee sachets",
+    "category": "Beverages",
+    "brand": "Generic",
+    "packSize": 100,
+    "unit": "carton",
+    "price": 780,
+    "stock": 12,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Glucose Powder 1kg Pack",
+    "productCode": "BEV-GLU-1",
+    "aliases": [
+      "glucose powder",
+      "energy drink powder"
+    ],
+    "multilingualAliases": [],
+    "description": "Glucose powder in a 1 kg pack",
+    "category": "Beverages",
+    "brand": "Generic",
+    "packSize": 1,
+    "unit": "pack",
+    "price": 210,
+    "stock": 22,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Mineral Water 1L 12-bottle Carton",
+    "productCode": "BEV-WAT-12",
+    "aliases": [
+      "water carton",
+      "mineral water",
+      "1 litre water"
+    ],
+    "multilingualAliases": [],
+    "description": "Carton containing 12 one-litre water bottles",
+    "category": "Beverages",
+    "brand": "Bisleri",
+    "packSize": 12,
+    "unit": "carton",
+    "price": 180,
+    "stock": 40,
+    "reorderLevel": 8,
+    "isActive": true
+  },
+  {
+    "name": "Soft Drink 250ml 24-can Carton",
+    "productCode": "BEV-SFT-24",
+    "aliases": [
+      "soft drink cans",
+      "cold drink carton",
+      "soda cans"
+    ],
+    "multilingualAliases": [],
+    "description": "Carton containing 24 cans of 250 ml soft drink",
+    "category": "Beverages",
+    "brand": "Coca-Cola",
+    "packSize": 24,
+    "unit": "carton",
+    "price": 600,
+    "stock": 20,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Bath Soap 48-bar Carton",
+    "productCode": "CARE-SOAP-48",
+    "aliases": [
+      "bath soap",
+      "soap carton",
+      "soap bars"
+    ],
+    "multilingualAliases": [],
+    "description": "Carton containing 48 bath soap bars",
+    "category": "Personal Care",
+    "brand": "Lifebuoy",
+    "packSize": 48,
+    "unit": "carton",
+    "price": 720,
+    "stock": 25,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Detergent Powder 5kg Bag",
+    "productCode": "HOME-DET-5",
+    "aliases": [
+      "washing powder",
+      "detergent",
+      "laundry powder"
+    ],
+    "multilingualAliases": [],
+    "description": "Detergent powder in a 5 kg bag",
+    "category": "Laundry",
+    "brand": "Surf Excel",
+    "packSize": 5,
+    "unit": "bag",
+    "price": 540,
+    "stock": 30,
+    "reorderLevel": 6,
+    "isActive": true
+  },
+  {
+    "name": "Detergent Bar 24-piece Carton",
+    "productCode": "HOME-DBAR-24",
+    "aliases": [
+      "detergent bar",
+      "washing soap bar"
+    ],
+    "multilingualAliases": [],
+    "description": "Carton containing 24 laundry detergent bars",
+    "category": "Laundry",
+    "brand": "Rin",
+    "packSize": 24,
+    "unit": "carton",
+    "price": 360,
+    "stock": 22,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Shampoo Sachets 100-pack Carton",
+    "productCode": "CARE-SHAM-100",
+    "aliases": [
+      "shampoo sachets",
+      "shampoo packets"
+    ],
+    "multilingualAliases": [],
+    "description": "Carton containing 100 shampoo sachets",
+    "category": "Personal Care",
+    "brand": "Clinic Plus",
+    "packSize": 100,
+    "unit": "carton",
+    "price": 260,
+    "stock": 20,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Shampoo 1L Bottle",
+    "productCode": "CARE-SHAM-1L",
+    "aliases": [
+      "shampoo bottle",
+      "1 litre shampoo"
+    ],
+    "multilingualAliases": [],
+    "description": "Shampoo in a 1 litre bottle",
+    "category": "Personal Care",
+    "brand": "Clinic Plus",
+    "packSize": 1,
+    "unit": "bottle",
+    "price": 390,
+    "stock": 16,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Toothpaste 150g 12-piece Carton",
+    "productCode": "CARE-TP-12",
+    "aliases": [
+      "toothpaste carton",
+      "colgate toothpaste"
+    ],
+    "multilingualAliases": [],
+    "description": "Carton containing 12 tubes of 150 g toothpaste",
+    "category": "Personal Care",
+    "brand": "Colgate",
+    "packSize": 12,
+    "unit": "carton",
+    "price": 540,
+    "stock": 18,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Toothbrush 24-piece Carton",
+    "productCode": "CARE-TB-24",
+    "aliases": [
+      "toothbrush carton",
+      "tooth brushes"
+    ],
+    "multilingualAliases": [],
+    "description": "Carton containing 24 toothbrushes",
+    "category": "Personal Care",
+    "brand": "Oral-B",
+    "packSize": 24,
+    "unit": "carton",
+    "price": 420,
+    "stock": 15,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Sanitary Pads 24-pack Carton",
+    "productCode": "CARE-PAD-24",
+    "aliases": [
+      "sanitary pads",
+      "period pads",
+      "pad carton"
+    ],
+    "multilingualAliases": [],
+    "description": "Carton containing 24 retail packs of sanitary pads",
+    "category": "Personal Care",
+    "brand": "Whisper",
+    "packSize": 24,
+    "unit": "carton",
+    "price": 780,
+    "stock": 14,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Handwash 5L Can",
+    "productCode": "CARE-HW-5",
+    "aliases": [
+      "hand wash",
+      "liquid handwash",
+      "handwash can"
+    ],
+    "multilingualAliases": [],
+    "description": "Liquid handwash in a 5 litre can",
+    "category": "Personal Care",
+    "brand": "Dettol",
+    "packSize": 5,
+    "unit": "can",
+    "price": 520,
+    "stock": 12,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Dishwash Liquid 5L Can",
+    "productCode": "HOME-DW-5",
+    "aliases": [
+      "dish wash liquid",
+      "dishwashing liquid",
+      "utensil cleaner"
+    ],
+    "multilingualAliases": [],
+    "description": "Dishwashing liquid in a 5 litre can",
+    "category": "Home Cleaning",
+    "brand": "Vim",
+    "packSize": 5,
+    "unit": "can",
+    "price": 460,
+    "stock": 16,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Floor Cleaner 5L Can",
+    "productCode": "HOME-FLOOR-5",
+    "aliases": [
+      "floor cleaner",
+      "floor cleaning liquid"
+    ],
+    "multilingualAliases": [],
+    "description": "Floor cleaning liquid in a 5 litre can",
+    "category": "Home Cleaning",
+    "brand": "Lizol",
+    "packSize": 5,
+    "unit": "can",
+    "price": 430,
+    "stock": 14,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Toilet Cleaner 5L Can",
+    "productCode": "HOME-TOIL-5",
+    "aliases": [
+      "toilet cleaner",
+      "bathroom cleaner"
+    ],
+    "multilingualAliases": [],
+    "description": "Toilet cleaning liquid in a 5 litre can",
+    "category": "Home Cleaning",
+    "brand": "Harpic",
+    "packSize": 5,
+    "unit": "can",
+    "price": 510,
+    "stock": 12,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Disinfectant Liquid 5L Can",
+    "productCode": "HOME-DIS-5",
+    "aliases": [
+      "disinfectant",
+      "surface disinfectant",
+      "cleaning liquid"
+    ],
+    "multilingualAliases": [],
+    "description": "Household disinfectant liquid in a 5 litre can",
+    "category": "Home Cleaning",
+    "brand": "Generic",
+    "packSize": 5,
+    "unit": "can",
+    "price": 390,
+    "stock": 12,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Garbage Bags 30-count Roll Pack",
+    "productCode": "HOME-GB-30",
+    "aliases": [
+      "garbage bags",
+      "dustbin bags",
+      "trash bags"
+    ],
+    "multilingualAliases": [],
+    "description": "Pack containing 30 garbage bags",
+    "category": "Household Supplies",
+    "brand": "Generic",
+    "packSize": 30,
+    "unit": "pack",
+    "price": 180,
+    "stock": 20,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Paper Towels 12-roll Carton",
+    "productCode": "HOME-PT-12",
+    "aliases": [
+      "paper towel",
+      "kitchen rolls",
+      "paper rolls"
+    ],
+    "multilingualAliases": [],
+    "description": "Carton containing 12 paper towel rolls",
+    "category": "Household Supplies",
+    "brand": "Generic",
+    "packSize": 12,
+    "unit": "carton",
+    "price": 540,
+    "stock": 10,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Facial Tissue 10-box Carton",
+    "productCode": "HOME-TIS-10",
+    "aliases": [
+      "tissue boxes",
+      "facial tissues",
+      "paper tissues"
+    ],
+    "multilingualAliases": [],
+    "description": "Carton containing 10 facial tissue boxes",
+    "category": "Household Supplies",
+    "brand": "Softouch",
+    "packSize": 10,
+    "unit": "carton",
+    "price": 350,
+    "stock": 12,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Aluminium Foil 72m Roll",
+    "productCode": "HOME-FOIL-72",
+    "aliases": [
+      "aluminium foil",
+      "kitchen foil",
+      "foil roll"
+    ],
+    "multilingualAliases": [],
+    "description": "Aluminium foil roll, 72 metres",
+    "category": "Household Supplies",
+    "brand": "Generic",
+    "packSize": 72,
+    "unit": "roll",
+    "price": 220,
+    "stock": 15,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Cling Film 30m Roll",
+    "productCode": "HOME-CLING-30",
+    "aliases": [
+      "cling wrap",
+      "plastic wrap",
+      "food wrap"
+    ],
+    "multilingualAliases": [],
+    "description": "Food-grade cling film roll, 30 metres",
+    "category": "Household Supplies",
+    "brand": "Generic",
+    "packSize": 30,
+    "unit": "roll",
+    "price": 130,
+    "stock": 18,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Matchbox 100-box Carton",
+    "productCode": "HOME-MATCH-100",
+    "aliases": [
+      "matchboxes",
+      "matches",
+      "matchbox carton"
+    ],
+    "multilingualAliases": [],
+    "description": "Carton containing 100 matchboxes",
+    "category": "Household Supplies",
+    "brand": "Ship",
+    "packSize": 100,
+    "unit": "carton",
+    "price": 180,
+    "stock": 25,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "AA Batteries 20-pack Box",
+    "productCode": "ELEC-AA-20",
+    "aliases": [
+      "AA battery",
+      "double A batteries",
+      "battery pack"
+    ],
+    "multilingualAliases": [],
+    "description": "Box containing 20 AA batteries",
+    "category": "Batteries",
+    "brand": "Duracell",
+    "packSize": 20,
+    "unit": "box",
+    "price": 480,
+    "stock": 12,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Incense Sticks 50-pack Carton",
+    "productCode": "HOME-INC-50",
+    "aliases": [
+      "agarbatti",
+      "incense sticks",
+      "agarbatti carton"
+    ],
+    "multilingualAliases": [],
+    "description": "Carton containing 50 retail packs of incense sticks",
+    "category": "Household Supplies",
+    "brand": "Cycle",
+    "packSize": 50,
+    "unit": "carton",
+    "price": 300,
+    "stock": 18,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Baby Diapers 4-pack Carton",
+    "productCode": "CARE-DIA-4",
+    "aliases": [
+      "baby diapers",
+      "nappies",
+      "diaper carton"
+    ],
+    "multilingualAliases": [],
+    "description": "Carton containing 4 retail packs of baby diapers",
+    "category": "Baby Care",
+    "brand": "Pampers",
+    "packSize": 4,
+    "unit": "carton",
+    "price": 920,
+    "stock": 10,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Oats 5kg Bag",
+    "productCode": "GRAIN-OAT-5",
+    "aliases": [
+      "oats",
+      "rolled oats",
+      "oats bag"
+    ],
+    "multilingualAliases": [],
+    "description": "Rolled oats in a 5 kg bag",
+    "category": "Breakfast Foods",
+    "brand": "Quaker",
+    "packSize": 5,
+    "unit": "bag",
+    "price": 620,
+    "stock": 16,
+    "reorderLevel": 5,
+    "isActive": true
+  },
+  {
+    "name": "Ragi Flour 5kg Bag",
+    "productCode": "FLOUR-RAG-5",
+    "aliases": [
+      "ragi flour",
+      "finger millet flour",
+      "nachni flour"
+    ],
+    "multilingualAliases": [],
+    "description": "Ragi flour in a 5 kg bag",
+    "category": "Flour and Grains",
+    "brand": "Generic",
+    "packSize": 5,
+    "unit": "bag",
+    "price": 380,
+    "stock": 20,
+    "reorderLevel": 5,
+    "isActive": true
+  }
+]

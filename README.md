@@ -72,6 +72,19 @@ README content, screenshots, or chat messages.
 `PORT`, `FRONTEND_ORIGIN`, `AI_SERVICE_TIMEOUT_MS`, `PRODUCT_MATCH_THRESHOLD`
 and `PRODUCT_AMBIGUITY_GAP` have working defaults in the example file.
 
+### Sample product catalogue
+
+The provided 70-product sample catalogue is not inserted automatically. After
+configuring `MONGODB_URI` in `backend/.env`, import it from the `backend`
+directory:
+
+```powershell
+npm run import:sample-catalogue
+```
+
+The import adds products that are not already present by product code or SKU.
+Existing products, prices, and stock are left unchanged.
+
 ### AI service
 
 ```powershell
