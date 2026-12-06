@@ -677,6 +677,7 @@ async function handleIncomingCustomerMessage(
         draftItem.requestedName = message.text.trim();
         draftItem.brand = null;
         draftItem.packSize = null;
+        draftItem.unit = null;
         draftItem.selectedProductId = null;
         draftItem.candidates = [];
         draftItem.candidateProductIds = [];

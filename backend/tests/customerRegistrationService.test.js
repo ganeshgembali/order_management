@@ -108,7 +108,7 @@ test("a corrected product name is retried and does not ask for nonexistent varia
     {
       requestedName: "unknown cereal",
       quantity: 5,
-      unit: "box",
+      unit: "piece",
       brand: null,
       packSize: null,
       selectedProductId: null,
@@ -124,18 +124,21 @@ test("a corrected product name is retried and does not ask for nonexistent varia
   };
 
   let matchedName;
+  let matchedUnit;
   await handleIncomingCustomerMessage(
     createInboundMessage("Maggi noodles"),
     createSender(),
     {
       matchExtractedItem: async (item) => {
         matchedName = item.requestedName;
+        matchedUnit = item.unit;
         return { status: "NO_MATCH", candidates: [] };
       },
     }
   );
 
   assert.equal(matchedName, "Maggi noodles");
+  assert.equal(matchedUnit, null);
   assert.equal(conversation.pendingClarification.kind, "PRODUCT_NAME");
   assert.match(sentTexts[0], /still could not find "Maggi noodles"/i);
   assert.doesNotMatch(sentTexts[0], /choose one of the listed product variants/i);
