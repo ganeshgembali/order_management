@@ -122,6 +122,8 @@ async function extractOrder(text, context = []) {
       "INQUIRE",
       "CHECK_STOCK",
       "CHECK_CREDIT",
+      "CHECK_ORDER_STATUS",
+      "CHECK_PAYMENT_DUE",
       "CANCEL",
       "OTHER",
     ].includes(payload.intent) ||

@@ -1,10 +1,12 @@
 const express = require("express");
+const mongoose = require("mongoose");
 require("dotenv").config();
 
 const connectDatabase = require("./config/db");
 const webhookRoutes = require("./routes/webhookRoutes");
 const twilioWebhookRoutes = require("./routes/twilioWebhookRoutes");
 const adminRoutes = require("./routes/adminRoutes");
+const { migrateOpeningBalances } = require("./services/creditService");
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -39,6 +41,13 @@ app.use((error, _req, res, _next) => {
 
 async function startServer() {
   await connectDatabase();
+  try {
+    if (mongoose.connection.readyState !== 1) throw new Error("MongoDB is not connected.");
+    const migration = await migrateOpeningBalances();
+    console.log(`Credit ledger check complete (${migration.created} opening balance(s) created).`);
+  } catch (error) {
+    console.error("Credit ledger migration failed:", error.message);
+  }
 
   app.listen(PORT, () => {
     console.log(`Server listening on port ${PORT}`);

@@ -154,6 +154,92 @@ Open the frontend URL printed by Vite, normally
 backend. The backend health endpoint is `http://localhost:5000/health`; the
 AI service health endpoint is `http://127.0.0.1:8000/health`.
 
+## Windows CMD quick start
+
+The same steps as above, for `cmd.exe`. Run them from the repository root after
+filling in `backend\.env` and `ai-service\.env`.
+
+```bat
+copy backend\.env.example backend\.env
+copy ai-service\.env.example ai-service\.env
+
+cd backend
+npm ci
+npm run import:sample-catalogue
+npm run migrate:credit
+cd ..
+
+cd frontend
+npm ci
+cd ..
+
+cd ai-service
+py -3.12 -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+cd ..
+```
+
+Then start each service in its own CMD window, starting with the AI service:
+
+```bat
+:: Window 1 - AI service
+cd ai-service
+.venv\Scripts\python.exe -m uvicorn app:app --reload --host 127.0.0.1 --port 8000
+
+:: Window 2 - backend
+cd backend
+npm start
+
+:: Window 3 - dashboard (http://localhost:5173)
+cd frontend
+npm run dev
+
+:: Window 4 - public tunnel for Twilio (copy the https address into
+:: TWILIO_WEBHOOK_PUBLIC_URL as <address>/webhooks/twilio/whatsapp, then restart the backend)
+ngrok http 5000
+```
+
+Generate `ADMIN_API_TOKEN` with:
+
+```bat
+node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+```
+
+### Required environment variables
+
+| File | Variable | Purpose |
+| --- | --- | --- |
+| `backend/.env` | `MONGODB_URI`, `ADMIN_API_TOKEN` | Database and dashboard access |
+| `backend/.env` | `AI_SERVICE_URL` | AI service address (`http://127.0.0.1:8000`) |
+| `backend/.env` | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_WHATSAPP_FROM`, `TWILIO_WEBHOOK_PUBLIC_URL` | Twilio WhatsApp |
+| `backend/.env` | `TWILIO_SANDBOX_TEST_MODE=1`, `TWILIO_SANDBOX_EXPECTED_FROM`, `TWILIO_SANDBOX_ALLOWED_TO` | Sandbox sending. List **every** test phone number, comma separated, or replies to unlisted numbers are blocked. |
+| `ai-service/.env` | `SIE_BASE_URL`, `SIE_API_KEY` | SIE endpoint and key |
+| `ai-service/.env` | `SIE_LLM_MODEL` | Qwen chat model name (extraction, reranking, grounded replies). No default. |
+| `ai-service/.env` | `SIE_EMBEDDING_MODEL` | `BAAI/bge-m3` (1024 dimensions) |
+| `backend/.env` (optional) | `PRODUCT_RERANK_CONFIDENCE_THRESHOLD`, `AI_SERVICE_TIMEOUT_MS`, `PORT`, `FRONTEND_ORIGIN` | Tuning; working defaults |
+| `frontend` (optional) | `VITE_API_BASE_URL` | Backend address for the dashboard (default `http://localhost:5000`) |
+| `backend/.env` (tests only) | `TEST_MONGO_URI`, `TEST_MONGO_EXPECTED_DATABASE`, `TEST_MONGO_ALLOWED_HOSTNAME`, `RUN_ISOLATED_WORKFLOW_TESTS` | Dedicated test database for `npm run test:workflow` |
+
+### Order workflow tests on a dedicated MongoDB
+
+`npm run test:workflow` runs the order workflow (extraction to approval, two
+customers, stock and credit, order numbers, dashboard API) with WhatsApp and
+AI calls replaced by test doubles. It only runs when
+`RUN_ISOLATED_WORKFLOW_TESTS=1` and the `TEST_MONGO_*` variables point to an
+empty database whose name contains `test`. It refuses any other database.
+
+```bat
+cd backend
+set RUN_ISOLATED_WORKFLOW_TESTS=1
+npm run test:workflow
+```
+
+Run it against a **real MongoDB** test database (for example a local `mongod`
+or a separate Atlas database). Do not set `TEST_MONGO_FERRETDB_COMPAT`; that
+flag exists only for a MongoDB-compatible emulator that lacks pipeline updates
+and is not evidence that production MongoDB operations work. The atomic
+order-number test is skipped under that flag.
+
 ## Add products before testing orders
 
 The application does not automatically populate a new database with a product
@@ -258,7 +344,50 @@ OCR-processed or transcribed into orders.
   stock and credit; approval/rejection notifications use the configured
   WhatsApp provider.
 - Admin API routes are protected by the Bearer token configured in
-  `ADMIN_API_TOKEN`.
+  `ADMIN_API_TOKEN`. The dashboard checks a token with `GET /api/admin/session`
+  before storing it in `sessionStorage`; invalid tokens are never stored.
+
+## WhatsApp account questions
+
+Customers can ask about their own orders and account. The customer is always
+the authenticated WhatsApp sender, and every value in the reply is read from
+MongoDB by the backend. Qwen only classifies the question; it never supplies
+an amount, status or date.
+
+| Customer asks | Intent | Reply contains |
+| --- | --- | --- |
+| "What is my order status?", "Where is my order?", "Show my latest order", "What happened to order ORD-2026-0001?" | `CHECK_ORDER_STATUS` | Order number, products and quantities, total, status, payment status, hold or rejection reason, due amount and date. With several open orders, the customer is asked which one. |
+| "How much do I owe?", "How much credit is available?" | `CHECK_CREDIT` | Credit limit, outstanding balance, available credit |
+| "When is my payment due?", "Can I pay part of my bill?" | `CHECK_PAYMENT_DUE` | Outstanding balance, next due date, overdue amount |
+
+Status and account questions take priority over an open product
+clarification, and they still work if the AI service is unavailable.
+
+## Credit sales and payments
+
+- **Credit profile** (Customers > customer > Credit profile): credit
+  enabled, credit limit, payment terms in days and account status. A
+  customer with credit disabled or a zero limit is never given credit
+  automatically; the order is held and the customer is told why.
+- **Order approval**: the admin chooses how the sale is paid. *Credit* adds
+  the total to the outstanding balance after re-checking available credit, and
+  sets a due date from the payment terms. *Cash, UPI, bank transfer* or
+  *cheque* records the order as paid and leaves credit untouched. An admin can
+  approve an over-limit credit sale only by recording a reason; it is stored on
+  the order and in the ledger.
+- **Payments** (Record payment): full or partial; cash, UPI, bank transfer or
+  cheque; reference number (required except for cash), payment date and notes.
+  Overpayments are rejected. A reference already recorded for the customer is
+  rejected, and resubmitting the same form is recorded once. Payments are
+  applied to the oldest unpaid credit orders first.
+- **Ledger** (`credit_transactions` collection): every opening balance,
+  credit sale, payment, adjustment and reversal, with order number, date and
+  the admin who recorded it. `Customer.outstandingAmount` is kept as a
+  synchronized snapshot of the ledger total, and the customer screen warns if
+  the two ever differ. Balance changes happen only through ledger entries.
+- **Migration**: on startup (or `npm run migrate:credit`), each customer's
+  existing non-zero `outstandingAmount` is recorded once as an opening-balance
+  entry. Running it again creates nothing, and balances are never reset.
 
 ## Tests and checks
 
