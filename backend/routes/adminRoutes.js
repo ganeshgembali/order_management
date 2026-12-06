@@ -1,3 +1,4 @@
+const crypto = require("node:crypto");
 const express = require("express");
 const mongoose = require("mongoose");
 const Customer = require("../models/Customer");
@@ -11,10 +12,19 @@ const {
   getProductPrice,
   getProductStock,
 } = require("../services/productService");
+const CreditTransaction = require("../models/CreditTransaction");
 const {
   approveOrder,
   rejectOrder,
 } = require("../services/orderService");
+const {
+  CreditError,
+  recordPayment,
+  recordAdjustment,
+  reversePayment,
+  ledgerBalance,
+  buildAccountSummaries,
+} = require("../services/creditService");
 
 const router = express.Router();
 
@@ -25,14 +35,36 @@ function requireAdmin(req, res, next) {
       error: "Admin authentication is not configured.",
     });
   }
-  const header = req.get("Authorization");
-  if (header !== `Bearer ${configuredToken}`) {
-    return res.status(401).json({ error: "Unauthorized." });
+  const header = req.get("Authorization") || "";
+  const expected = Buffer.from(`Bearer ${configuredToken}`);
+  const received = Buffer.from(header);
+  if (
+    received.length !== expected.length ||
+    !crypto.timingSafeEqual(received, expected)
+  ) {
+    return res.status(401).json({ error: "Invalid or missing admin token." });
   }
   return next();
 }
 
 router.use(requireAdmin);
+
+function adminName(req) {
+  const name = typeof req.body?.recordedBy === "string" ? req.body.recordedBy.trim() : "";
+  return name ? name.slice(0, 80) : "Admin";
+}
+
+function sendCreditError(error, res, next) {
+  if (error instanceof CreditError) {
+    return res.status(error.status).json({ error: error.message, code: error.code });
+  }
+  return next(error);
+}
+
+// Lets the dashboard validate a token before storing it.
+router.get("/session", (_req, res) => {
+  res.json({ ok: true });
+});
 
 router.get("/dashboard", async (_req, res, next) => {
   try {
@@ -50,6 +82,8 @@ router.get("/dashboard", async (_req, res, next) => {
       stockProducts,
       activeConversations,
       recentConversations,
+      allCustomers,
+      recentPayments,
     ] = await Promise.all([
       Order.countDocuments(),
       Order.countDocuments({ status: "PENDING_APPROVAL" }),
@@ -82,7 +116,16 @@ router.get("/dashboard", async (_req, res, next) => {
         .select("customerId state status lastActivityAt orderId")
         .populate("customerId", "name whatsappPhone")
         .lean(),
+      Customer.find().lean(),
+      CreditTransaction.find({ type: "PAYMENT" })
+        .sort({ createdAt: -1 })
+        .limit(5)
+        .populate("customerId", "name whatsappPhone")
+        .select("-idempotencyKey -referenceKey")
+        .lean(),
     ]);
+    const accountSummaries = await buildAccountSummaries(allCustomers);
+    const creditRows = [...accountSummaries.values()];
     const lowStockProducts = stockProducts
       .map((product) => ({
         _id: product._id,
@@ -103,6 +146,12 @@ router.get("/dashboard", async (_req, res, next) => {
       totalCustomers,
       approvedRevenue: revenue[0] ? revenue[0].total : 0,
       lowStockProducts,
+      totalReceivables:
+        Math.round(creditRows.reduce((sum, row) => sum + row.outstandingAmount, 0) * 100) / 100,
+      overdueAmount:
+        Math.round(creditRows.reduce((sum, row) => sum + row.overdueAmount, 0) * 100) / 100,
+      overdueAccounts: creditRows.filter((row) => row.isOverdue).length,
+      recentPayments,
       activeConversations,
       recentConversations,
       recentMessages,
@@ -314,13 +363,20 @@ router.get("/orders/:id", async (req, res, next) => {
 
 router.post("/orders/:id/approve", async (req, res, next) => {
   try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ error: "Invalid order ID." });
+    }
     const approver =
       typeof req.body?.approvedBy === "string" && req.body.approvedBy.trim()
         ? req.body.approvedBy.trim()
         : "Admin";
-    const result = await approveOrder(req.params.id, approver);
+    const options = {};
+    if (req.body?.paymentMode !== undefined) options.paymentMode = req.body.paymentMode;
+    if (req.body?.creditException) options.creditException = req.body.creditException;
+    const result = await approveOrder(req.params.id, approver, {}, options);
     res.json(result);
   } catch (error) {
+    if (error instanceof CreditError) return sendCreditError(error, res, next);
     if (error.message === "Order not found." || /Customer not found/.test(error.message)) {
       return res.status(404).json({ error: error.message });
     }
@@ -376,9 +432,198 @@ router.post("/orders/:id/hold", async (req, res, next) => {
   }
 });
 
+async function withSummaries(customers) {
+  const summaries = await buildAccountSummaries(customers);
+  return customers.map((customer) => ({
+    ...customer,
+    credit: summaries.get(String(customer._id)),
+  }));
+}
+
 router.get("/customers", async (_req, res, next) => {
   try {
-    res.json(await Customer.find().sort({ createdAt: -1 }).lean());
+    const customers = await Customer.find().sort({ createdAt: -1 }).lean();
+    res.json(await withSummaries(customers));
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get("/customers/:id/orders", async (req, res, next) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ error: "Invalid customer ID." });
+    }
+    res.json(await Order.find({ customerId: req.params.id }).sort({ createdAt: -1 }).limit(100).lean());
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get("/customers/:id/ledger", async (req, res, next) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ error: "Invalid customer ID." });
+    }
+    const customer = await Customer.findById(req.params.id).lean();
+    if (!customer) return res.status(404).json({ error: "Customer not found." });
+    const entries = await CreditTransaction.find({ customerId: customer._id })
+      .sort({ createdAt: -1 })
+      .limit(500)
+      .select("-idempotencyKey -referenceKey")
+      .lean();
+    const summary = (await buildAccountSummaries([customer])).get(String(customer._id));
+    const ledgerTotal = await ledgerBalance(customer._id);
+    res.json({
+      customer,
+      summary,
+      ledgerBalance: ledgerTotal,
+      balanceMatchesLedger: Math.abs(ledgerTotal - Number(customer.outstandingAmount || 0)) < 0.01,
+      entries,
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post("/customers/:id/payments", async (req, res, next) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ error: "Invalid customer ID." });
+    }
+    const result = await recordPayment({
+      customerId: req.params.id,
+      amount: req.body?.amount,
+      method: req.body?.method,
+      reference: req.body?.reference,
+      paymentDate: req.body?.paymentDate,
+      notes: req.body?.notes,
+      recordedBy: adminName(req),
+      idempotencyKey: req.body?.idempotencyKey,
+    });
+    res.status(result.duplicate ? 200 : 201).json(result);
+  } catch (error) {
+    sendCreditError(error, res, next);
+  }
+});
+
+router.post("/customers/:id/adjustments", async (req, res, next) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ error: "Invalid customer ID." });
+    }
+    const result = await recordAdjustment({
+      customerId: req.params.id,
+      amount: req.body?.amount,
+      direction: req.body?.direction,
+      reason: req.body?.reason,
+      recordedBy: adminName(req),
+      idempotencyKey: req.body?.idempotencyKey,
+    });
+    res.status(result.duplicate ? 200 : 201).json(result);
+  } catch (error) {
+    sendCreditError(error, res, next);
+  }
+});
+
+router.post("/ledger/:id/reverse", async (req, res, next) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ error: "Invalid transaction ID." });
+    }
+    res.status(201).json(
+      await reversePayment({
+        transactionId: req.params.id,
+        reason: req.body?.reason,
+        recordedBy: adminName(req),
+      })
+    );
+  } catch (error) {
+    sendCreditError(error, res, next);
+  }
+});
+
+router.get("/credit/summary", async (_req, res, next) => {
+  try {
+    const customers = await Customer.find().lean();
+    const summaries = await buildAccountSummaries(customers);
+    const rows = customers.map((customer) => ({ customer, credit: summaries.get(String(customer._id)) }));
+    const enabled = rows.filter((row) => row.credit.creditEnabled);
+    const totalReceivables = rows.reduce((sum, row) => sum + row.credit.outstandingAmount, 0);
+    const totalLimit = enabled.reduce((sum, row) => sum + row.credit.creditLimit, 0);
+    const enabledOutstanding = enabled.reduce((sum, row) => sum + row.credit.outstandingAmount, 0);
+    const recentPayments = await CreditTransaction.find({ type: "PAYMENT" })
+      .sort({ createdAt: -1 })
+      .limit(20)
+      .populate("customerId", "name whatsappPhone")
+      .select("-idempotencyKey -referenceKey")
+      .lean();
+    res.json({
+      totalReceivables: Math.round(totalReceivables * 100) / 100,
+      totalAvailableCredit: Math.round(enabled.reduce((sum, row) => sum + row.credit.availableCredit, 0) * 100) / 100,
+      totalCreditLimit: totalLimit,
+      creditUtilizationPercent: totalLimit > 0 ? Math.round((enabledOutstanding / totalLimit) * 10000) / 100 : 0,
+      customersWithBalance: rows
+        .filter((row) => row.credit.outstandingAmount > 0.005)
+        .map((row) => ({
+          _id: row.customer._id,
+          name: row.customer.name,
+          whatsappPhone: row.customer.whatsappPhone,
+          ...row.credit,
+        }))
+        .sort((left, right) => right.outstandingAmount - left.outstandingAmount),
+      overdueAccounts: rows
+        .filter((row) => row.credit.isOverdue)
+        .map((row) => ({
+          _id: row.customer._id,
+          name: row.customer.name,
+          whatsappPhone: row.customer.whatsappPhone,
+          ...row.credit,
+        })),
+      overdueAmount: Math.round(rows.reduce((sum, row) => sum + row.credit.overdueAmount, 0) * 100) / 100,
+      recentPayments,
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get("/conversations", async (_req, res, next) => {
+  try {
+    const customerIds = await Message.distinct("customerId", { customerId: { $ne: null } });
+    const groups = [];
+    for (const customerId of customerIds.slice(0, 500)) {
+      const [lastAt, count] = await Promise.all([
+        Message.findOne({ customerId }).sort({ createdAt: -1 }).select("createdAt").lean(),
+        Message.countDocuments({ customerId }),
+      ]);
+      if (lastAt) groups.push({ _id: customerId, lastAt: lastAt.createdAt, count });
+    }
+    groups.sort((left, right) => right.lastAt - left.lastAt);
+    groups.splice(200);
+    const customers = await Customer.find({ _id: { $in: groups.map((group) => group._id) } })
+      .select("name whatsappPhone")
+      .lean();
+    const byId = new Map(customers.map((customer) => [String(customer._id), customer]));
+    const result = [];
+    for (const group of groups) {
+      const customer = byId.get(String(group._id));
+      if (!customer) continue;
+      const [last, latestOrder, active] = await Promise.all([
+        Message.findOne({ customerId: group._id }).sort({ createdAt: -1 }).select("text type direction createdAt").lean(),
+        Order.findOne({ customerId: group._id }).sort({ createdAt: -1 }).select("orderNumber status totalAmount").lean(),
+        Conversation.findOne({ customerId: group._id, status: "ACTIVE" }).select("state").lean(),
+      ]);
+      result.push({
+        customer,
+        messageCount: group.count,
+        lastActivityAt: group.lastAt,
+        lastMessage: last,
+        latestOrder,
+        conversationState: active ? active.state : null,
+      });
+    }
+    res.json(result);
   } catch (error) {
     next(error);
   }
@@ -401,33 +646,51 @@ router.get("/customers/:id/messages", async (req, res, next) => {
   }
 });
 
+// Updates the credit profile. The outstanding balance is not editable here:
+// it only changes through ledger entries (sales, payments, adjustments).
 router.put("/customers/:id/credit", async (req, res, next) => {
   try {
-    const creditLimit = Number(req.body?.creditLimit);
-    const outstandingAmount =
-      req.body?.outstandingAmount === undefined
-        ? undefined
-        : Number(req.body.outstandingAmount);
-    if (!Number.isFinite(creditLimit) || creditLimit < 0) {
-      return res.status(400).json({ error: "Credit limit must be non-negative." });
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ error: "Invalid customer ID." });
     }
-    if (
-      outstandingAmount !== undefined &&
-      (!Number.isFinite(outstandingAmount) || outstandingAmount < 0)
-    ) {
-      return res.status(400).json({ error: "Outstanding amount must be non-negative." });
+    const body = req.body || {};
+    const updates = {};
+    if (body.creditLimit !== undefined) {
+      const creditLimit = Number(body.creditLimit);
+      if (!Number.isFinite(creditLimit) || creditLimit < 0) {
+        return res.status(400).json({ error: "Credit limit must be non-negative." });
+      }
+      updates.creditLimit = creditLimit;
     }
-    const updates = { creditLimit };
-    if (outstandingAmount !== undefined) {
-      updates.outstandingAmount = outstandingAmount;
+    if (body.creditEnabled !== undefined) {
+      if (typeof body.creditEnabled !== "boolean") {
+        return res.status(400).json({ error: "creditEnabled must be true or false." });
+      }
+      updates.creditEnabled = body.creditEnabled;
     }
-    const customer = await Customer.findByIdAndUpdate(
+    if (body.paymentTermsDays !== undefined) {
+      const days = Number(body.paymentTermsDays);
+      if (!Number.isInteger(days) || days < 0 || days > 365) {
+        return res.status(400).json({ error: "Payment terms must be 0 to 365 days." });
+      }
+      updates.paymentTermsDays = days;
+    }
+    if (body.accountStatus !== undefined) {
+      if (!["ACTIVE", "SUSPENDED", "BLOCKED"].includes(body.accountStatus)) {
+        return res.status(400).json({ error: "Invalid account status." });
+      }
+      updates.accountStatus = body.accountStatus;
+    }
+    if (!Object.keys(updates).length) {
+      return res.status(400).json({ error: "No credit profile fields supplied." });
+    }
+    const updated = await Customer.findByIdAndUpdate(
       req.params.id,
       { $set: updates },
       { new: true, runValidators: true }
     );
-    if (!customer) return res.status(404).json({ error: "Customer not found." });
-    res.json(customer);
+    if (!updated) return res.status(404).json({ error: "Customer not found." });
+    res.json((await withSummaries([updated.toObject()]))[0]);
   } catch (error) {
     next(error);
   }

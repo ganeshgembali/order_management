@@ -36,6 +36,8 @@ const Product = require("../models/Product");
 const { handleIncomingCustomerMessage } = require("../services/customerRegistrationService");
 const { matchExtractedItem } = require("../services/productMatchingService");
 const Counter = require("../models/Counter");
+const CreditTransaction = require("../models/CreditTransaction");
+const credit = require("../services/creditService");
 const { approveOrder, rejectOrder, generateOrderNumber } = require("../services/orderService");
 
 
@@ -68,25 +70,12 @@ function installFerretCompatShim() {
     await Product.collection.updateOne({ _id: new mongoose.Types.ObjectId(String(id)) }, update);
     return null;
   };
-
-  const originalCustomerUpdate = Customer.findOneAndUpdate.bind(Customer);
-  Customer.findOneAndUpdate = async (filter, update, options) => {
-    if (!filter.$expr) return originalCustomerUpdate(filter, update, options);
-    const amount = filter.$expr.$lte[0].$add[1];
-    const doc = await Customer.collection.findOne({ _id: filter._id });
-    const outstanding = (doc && doc.outstandingAmount) || 0;
-    if (!doc || outstanding + amount > (doc.creditLimit || 0)) return null;
-    const result = await Customer.collection.updateOne(
-      { _id: doc._id, outstandingAmount: doc.outstandingAmount },
-      { $inc: { outstandingAmount: amount } }
-    );
-    return result.modifiedCount === 1 ? Customer.findById(doc._id) : null;
-  };
 }
 
-const models = [Customer, Conversation, Message, Order, Product, Counter];
+const models = [Customer, Conversation, Message, Order, Product, Counter, CreditTransaction];
 const ALICE = "+919900000001";
 const BOB = "+919900000002";
+const CAROL = "+919900000003"; // credit disabled, limit 0
 
 function item(requestedName, quantity, unit = null, extra = {}) {
   return { requestedName, brand: null, quantity, unit, packSize: null, ...extra };
@@ -128,6 +117,7 @@ const EXTRACTIONS = new Map([
   ["I need 20 bags of sona masoori", order([item("sona masoori", 20, "bags")])],
   ["5 bags of unobtainium", order([item("unobtainium", 5, "bags")])],
   ["10 pouches of rock salt", order([item("rock salt", 10, "pouches")])],
+  ["Add 5 tins of sunflower oil", order([item("sunflower oil", 5, "tins")])],
   ["10 boxes of maggi", order([item("maggi", 10, "boxes")])],
   [
     "price of basmati rice?",
@@ -145,6 +135,14 @@ describe("isolated order workflow", { skip: !enabled }, () => {
   let groundedCalls;
   let sequence = 0;
   let deps;
+  const overrides = new Map();
+  const asIntent = (intent, orderNumber = null) => ({
+    intent,
+    language: "English",
+    items: [],
+    needsClarification: false,
+    orderNumber,
+  });
 
   const sendText = async (to, text) => {
     sequence += 1;
@@ -190,6 +188,15 @@ describe("isolated order workflow", { skip: !enabled }, () => {
         stockQuantity: row.stock,
       });
     }
+    await Customer.create({
+      whatsappPhone: CAROL,
+      name: "Carol Cash Store",
+      registrationStatus: "COMPLETED",
+      currentStep: "NORMAL",
+      creditEnabled: false,
+      creditLimit: 0,
+      outstandingAmount: 0,
+    });
     for (const [phone, name] of [[ALICE, "Alice Traders"], [BOB, "Bob Stores"]]) {
       await Customer.create({
         whatsappPhone: phone,
@@ -230,11 +237,12 @@ describe("isolated order workflow", { skip: !enabled }, () => {
     assertOwnedTestDatabase(mongoose.connection.name, mongoConfig.databaseName);
     await Promise.all(models.map((model) => model.deleteMany({})));
     sent = [];
+    overrides.clear();
     notifications = [];
     groundedCalls = [];
     deps = {
       extractOrder: async (text) => {
-        const extraction = EXTRACTIONS.get(text);
+        const extraction = overrides.get(text) || EXTRACTIONS.get(text);
         if (!extraction) throw new Error(`No test extraction defined for "${text}"`);
         return structuredClone(extraction);
       },
@@ -389,7 +397,7 @@ describe("isolated order workflow", { skip: !enabled }, () => {
       await say(ALICE, "make it 30 bags");
       await say(BOB, "I need 20 bags of sona masoori");
 
-      assert.equal(await Customer.countDocuments({}), 2);
+      assert.equal(await Customer.countDocuments({}), 3);
       assert.equal(await Conversation.countDocuments({}), 2);
       const [aliceOrders, bobOrders] = [await ordersOf(ALICE), await ordersOf(BOB)];
       assert.equal(aliceOrders.length, 1);
@@ -632,14 +640,545 @@ describe("isolated order workflow", { skip: !enabled }, () => {
     });
   });
 
+
+  // ------------------------------------------------------------------
+  describe("order-status inquiries", () => {
+    async function tinOilSetup() {
+      await Product.updateOne(
+        { productCode: "OIL-SUN-1L" },
+        { $set: { unit: "tin", name: "Sunflower Oil 1L Tin" } }
+      );
+    }
+
+    test("exact conversation: order, add product, then status (model says CHECK_ORDER_STATUS)", async () => {
+      await tinOilSetup();
+      await say(ALICE, "I need 20 bags of basmati rice");
+      await say(ALICE, "Add 5 tins of sunflower oil");
+      overrides.set("What is my order status?", asIntent("CHECK_ORDER_STATUS"));
+
+      const [reply] = await say(ALICE, "What is my order status?");
+
+      assert.equal(await Order.countDocuments({}), 1);
+      assert.doesNotMatch(reply.text, /Which catalogue product/i);
+      assert.equal(reply.to, ALICE);
+      assert.match(reply.text, /ORD-\d{4}-0001: Pending admin approval/);
+      assert.match(reply.text, /Basmati Rice 25kg Bag: 20 bag/);
+      assert.match(reply.text, /Sunflower Oil 1L Tin: 5 tin/);
+      assert.match(reply.text, /Total: INR 29900\.00/);
+    });
+
+    test("the original misclassification (INQUIRE with no product) is still answered as order status", async () => {
+      await tinOilSetup();
+      await say(ALICE, "I need 20 bags of basmati rice");
+      await say(ALICE, "Add 5 tins of sunflower oil");
+      overrides.set("What is my order status?", { ...asIntent("INQUIRE") });
+
+      const [reply] = await say(ALICE, "What is my order status?");
+
+      assert.doesNotMatch(reply.text, /Which catalogue product/i);
+      assert.match(reply.text, /Order ORD-/);
+    });
+
+    test("status phrases are recognised and never ask for a product", async () => {
+      await say(ALICE, "I need 20 bags of basmati rice");
+      for (const phrase of [
+        "Is my order confirmed?",
+        "Has my order been approved?",
+        "Show my latest order",
+        "Where is my order?",
+      ]) {
+        overrides.set(phrase, asIntent("OTHER"));
+        const [reply] = await say(ALICE, phrase);
+        assert.match(reply.text, /Order ORD-.*Pending admin approval/s, phrase);
+        assert.doesNotMatch(reply.text, /catalogue product/i, phrase);
+      }
+    });
+
+    test("a requested order number is looked up for the sender only", async () => {
+      await say(ALICE, "I need 20 bags of basmati rice");
+      await say(BOB, "10 boxes of maggi");
+      const [aliceOrder] = await ordersOf(ALICE);
+      const text = `What happened to order ${aliceOrder.orderNumber}?`;
+      overrides.set(text, asIntent("CHECK_ORDER_STATUS", aliceOrder.orderNumber));
+
+      const [asAlice] = await say(ALICE, text);
+      const [asBob] = await say(BOB, text);
+
+      assert.match(asAlice.text, /Basmati Rice/);
+      assert.equal(asBob.to, BOB);
+      assert.match(asBob.text, /could not find that order in your account/);
+      assert.doesNotMatch(asBob.text, /Basmati|29000/);
+    });
+
+    test("customers only ever see their own latest order", async () => {
+      await say(ALICE, "I need 20 bags of basmati rice");
+      await say(BOB, "10 boxes of maggi");
+      overrides.set("Where is my order?", asIntent("CHECK_ORDER_STATUS"));
+
+      const [forBob] = await say(BOB, "Where is my order?");
+      const [forAlice] = await say(ALICE, "Where is my order?");
+
+      assert.match(forBob.text, /Maggi/);
+      assert.doesNotMatch(forBob.text, /Basmati/);
+      assert.match(forAlice.text, /Basmati/);
+      assert.doesNotMatch(forAlice.text, /Maggi/);
+      assert.equal(forBob.to, BOB);
+      assert.equal(forAlice.to, ALICE);
+    });
+
+    test("several open orders are listed and the customer is asked which one", async () => {
+      await say(ALICE, "I need 20 bags of basmati rice");
+      const [first] = await ordersOf(ALICE);
+      await Order.create({
+        orderNumber: "ORD-9999-0002",
+        customerId: first.customerId,
+        originalMessageId: first.originalMessageId,
+        items: first.items,
+        totalAmount: 100,
+        status: "ON_HOLD",
+      });
+      overrides.set("What is my order status?", asIntent("CHECK_ORDER_STATUS"));
+      overrides.set("Show my latest order", asIntent("CHECK_ORDER_STATUS"));
+
+      const [ask] = await say(ALICE, "What is my order status?");
+      assert.match(ask.text, /Which one do you mean/);
+      assert.match(ask.text, new RegExp(first.orderNumber));
+      assert.match(ask.text, /ORD-9999-0002/);
+
+      const [latest] = await say(ALICE, "Show my latest order");
+      assert.match(latest.text, /ORD-9999-0002/);
+      assert.doesNotMatch(latest.text, /Which one do you mean/);
+    });
+
+    test("after approval the status shows payment status, due amount and due date", async () => {
+      await say(ALICE, "I need 20 bags of basmati rice");
+      const [pending] = await ordersOf(ALICE);
+      await approveOrder(pending._id, "Test Admin", approvalDeps());
+
+      const [reply] = await say(ALICE, "Has my order been approved?");
+
+      assert.match(reply.text, /: Approved/);
+      assert.match(reply.text, /Payment: credit order, unpaid/);
+      assert.match(reply.text, /Due amount: INR 29000\.00/);
+      assert.match(reply.text, /Payment due date: \d{4}-\d{2}-\d{2}/);
+    });
+
+    test("a held order shows the actual hold reason", async () => {
+      await say(CAROL, "I need 20 bags of basmati rice");
+      overrides.set("Where is my order?", asIntent("CHECK_ORDER_STATUS"));
+      const [reply] = await say(CAROL, "Where is my order?");
+      assert.match(reply.text, /On hold/);
+      assert.match(reply.text, /Reason on hold: Credit is not enabled for this account\./);
+    });
+
+    test("order status takes priority over a stale product clarification, which stays open", async () => {
+      await say(ALICE, "5 bags of unobtainium");
+      const [reply] = await say(ALICE, "What is my order status?");
+      assert.match(reply.text, /do not have any orders yet/);
+      assert.doesNotMatch(reply.text, /could not find a catalogue product/);
+
+      const [fixed] = await say(ALICE, "basmati rice");
+      assert.match(fixed.text, /Order request ORD-/);
+      const [created] = await ordersOf(ALICE);
+      assert.equal(created.items[0].quantity, 5);
+    });
+  });
+
+  // ------------------------------------------------------------------
+  describe("credit sales", () => {
+    const place = async (phone = ALICE) => {
+      await say(phone, "I need 20 bags of basmati rice");
+      return (await ordersOf(phone))[0];
+    };
+
+    test("a credit-enabled customer's order proceeds to admin approval", async () => {
+      await Customer.updateOne({ whatsappPhone: ALICE }, { $set: { creditEnabled: true } });
+      const created = await place();
+      assert.equal(created.status, "PENDING_APPROVAL");
+      assert.equal(created.creditValidation.status, "AVAILABLE");
+      assert.equal(created.creditValidation.availableCredit, 100000);
+    });
+
+    test("credit disabled, or a zero limit, is never given credit automatically", async () => {
+      const zero = await place(CAROL);
+      assert.equal(zero.status, "ON_HOLD");
+      assert.equal(zero.creditValidation.status, "NOT_ENABLED");
+      assert.match(sent.at(-1).text, /Credit is not enabled for your account/);
+
+      await Customer.updateOne({ whatsappPhone: BOB }, { $set: { creditEnabled: false } });
+      const disabled = await place(BOB);
+      assert.equal(disabled.status, "ON_HOLD");
+      assert.equal(disabled.approval.heldReason, "Credit is not enabled for this account.");
+      await assert.rejects(approveOrder(disabled._id, "Test Admin", approvalDeps()), /Credit is not enabled/);
+      assert.equal((await customerOf(BOB)).outstandingAmount, 0);
+      assert.equal(await CreditTransaction.countDocuments({ customerId: disabled.customerId }), 0);
+    });
+
+    test("a suspended account is held with its status as the reason", async () => {
+      await Customer.updateOne({ whatsappPhone: ALICE }, { $set: { accountStatus: "SUSPENDED" } });
+      const held = await place();
+      assert.equal(held.status, "ON_HOLD");
+      assert.equal(held.creditValidation.status, "ACCOUNT_RESTRICTED");
+      assert.match(held.approval.heldReason, /suspended/);
+    });
+
+    test("credit limit is validated against the actual outstanding balance", async () => {
+      await Customer.updateOne({ whatsappPhone: ALICE }, { $set: { creditLimit: 100000, outstandingAmount: 75000 } });
+      await credit.migrateOpeningBalances();
+      const held = await place();
+      assert.equal(held.status, "ON_HOLD");
+      assert.equal(held.creditValidation.availableCredit, 25000);
+      assert.match(sent.at(-1).text, /exceeds available credit INR 25000\.00/);
+    });
+
+    test("approval commits the debt once, writes one ledger entry and sets the due date", async () => {
+      const created = await place();
+      const first = await approveOrder(created._id, "Test Admin", approvalDeps());
+      const retry = await approveOrder(created._id, "Test Admin", approvalDeps());
+
+      assert.equal(first.approved, true);
+      assert.equal(retry.approved, false);
+      const customer = await customerOf(ALICE);
+      assert.equal(customer.outstandingAmount, 29000);
+      const ledger = await CreditTransaction.find({ customerId: customer._id });
+      assert.equal(ledger.length, 1);
+      assert.equal(ledger[0].type, "CREDIT_SALE");
+      assert.equal(ledger[0].orderNumber, created.orderNumber);
+      assert.equal(ledger[0].recordedBy, "Test Admin");
+      assert.equal(await credit.ledgerBalance(customer._id), 29000);
+
+      const approved = await Order.findById(created._id);
+      assert.equal(approved.paymentMode, "CREDIT");
+      assert.equal(approved.paymentStatus, "UNPAID");
+      const days = Math.round((approved.dueDate - approved.approval.approvedAt) / 86400000);
+      assert.equal(days, 15);
+    });
+
+    test("approval rechecks credit against the current balance", async () => {
+      const created = await place();
+      await Customer.updateOne({ whatsappPhone: ALICE }, { $set: { outstandingAmount: 90000 } });
+
+      await assert.rejects(approveOrder(created._id, "Test Admin", approvalDeps()), /Insufficient customer credit/);
+
+      const held = await Order.findById(created._id);
+      assert.equal(held.status, "ON_HOLD");
+      assert.equal((await productByCode("RICE-BAS-25")).stock, 40);
+      assert.equal((await customerOf(ALICE)).outstandingAmount, 90000);
+    });
+
+    test("an over-limit exception needs a reason and is recorded in the order and ledger", async () => {
+      await Customer.updateOne({ whatsappPhone: ALICE }, { $set: { creditLimit: 10000 } });
+      const held = await place();
+      assert.equal(held.status, "ON_HOLD");
+
+      await assert.rejects(
+        approveOrder(held._id, "Test Admin", approvalDeps(), { creditException: { reason: "  " } }),
+        /reason is required/
+      );
+      assert.equal((await customerOf(ALICE)).outstandingAmount, 0);
+
+      const result = await approveOrder(held._id, "Test Admin", approvalDeps(), {
+        creditException: { reason: "Long-standing customer, owner agreed" },
+      });
+      assert.equal(result.approved, true);
+      assert.equal(result.order.creditApproval.exception, true);
+      assert.equal(result.order.creditApproval.reason, "Long-standing customer, owner agreed");
+      assert.equal(result.order.creditApproval.authorizedBy, "Test Admin");
+      const [entry] = await CreditTransaction.find({ customerId: held.customerId });
+      assert.equal(entry.exception, true);
+      assert.equal(entry.exceptionReason, "Long-standing customer, owner agreed");
+      assert.equal((await customerOf(ALICE)).outstandingAmount, 29000);
+    });
+
+    test("an exception cannot override a disabled credit account", async () => {
+      const held = await place(CAROL);
+      await assert.rejects(
+        approveOrder(held._id, "Test Admin", approvalDeps(), { creditException: { reason: "please" } }),
+        /Credit is not enabled/
+      );
+      assert.equal((await customerOf(CAROL)).outstandingAmount, 0);
+    });
+
+    test("a cash or UPI sale is approved without touching credit", async () => {
+      const held = await place(CAROL);
+      const result = await approveOrder(held._id, "Test Admin", approvalDeps(), { paymentMode: "UPI" });
+      assert.equal(result.approved, true);
+      assert.equal(result.order.paymentMode, "UPI");
+      assert.equal(result.order.paymentStatus, "PAID");
+      assert.equal(result.order.amountPaid, 29000);
+      assert.equal((await customerOf(CAROL)).outstandingAmount, 0);
+      assert.equal(await CreditTransaction.countDocuments({}), 0);
+    });
+  });
+
+  // ------------------------------------------------------------------
+  describe("payments and ledger", () => {
+    const admin = "Test Admin";
+    async function approvedCreditOrder(phone = ALICE) {
+      await say(phone, "I need 20 bags of basmati rice");
+      const [created] = await ordersOf(phone);
+      await approveOrder(created._id, admin, approvalDeps());
+      return created;
+    }
+    const pay = (customer, extra = {}) =>
+      credit.recordPayment({
+        customerId: customer._id,
+        amount: 10000,
+        method: "UPI",
+        reference: `UTR-${crypto.randomBytes(4).toString("hex")}`,
+        recordedBy: admin,
+        ...extra,
+      });
+
+    test("a partial payment reduces the balance and marks the order partially paid", async () => {
+      const created = await approvedCreditOrder();
+      const customer = await customerOf(ALICE);
+
+      const result = await pay(customer, { amount: 15000 });
+
+      assert.equal(result.entry.type, "PAYMENT");
+      assert.equal((await customerOf(ALICE)).outstandingAmount, 14000);
+      const order = await Order.findById(created._id);
+      assert.equal(order.paymentStatus, "PARTIAL");
+      assert.equal(order.amountPaid, 15000);
+      assert.equal(await credit.ledgerBalance(customer._id), 14000);
+      assert.equal(result.entry.allocations[0].orderNumber, created.orderNumber);
+    });
+
+    test("a full payment clears the balance and marks the order paid", async () => {
+      const created = await approvedCreditOrder();
+      const customer = await customerOf(ALICE);
+      await pay(customer, { amount: 29000, method: "CASH", reference: null });
+      assert.equal((await customerOf(ALICE)).outstandingAmount, 0);
+      assert.equal((await Order.findById(created._id)).paymentStatus, "PAID");
+      const summary = await credit.getAccountSummary(await customerOf(ALICE));
+      assert.equal(summary.nextDueDate, null);
+      assert.equal(summary.isOverdue, false);
+    });
+
+    test("overpayment is rejected and changes nothing", async () => {
+      await approvedCreditOrder();
+      const customer = await customerOf(ALICE);
+      await assert.rejects(pay(customer, { amount: 29000.01 }), /exceeds the outstanding balance/);
+      assert.equal((await customerOf(ALICE)).outstandingAmount, 29000);
+      assert.equal(await CreditTransaction.countDocuments({ type: "PAYMENT" }), 0);
+    });
+
+    test("a payment with nothing owed is rejected", async () => {
+      const customer = await customerOf(BOB);
+      await assert.rejects(pay(customer, { amount: 1 }), /exceeds the outstanding balance/);
+    });
+
+    test("duplicate submissions and reused references are prevented", async () => {
+      await approvedCreditOrder();
+      const customer = await customerOf(ALICE);
+
+      const first = await pay(customer, { amount: 5000, idempotencyKey: "form-1", reference: "UTR-1" });
+      const retry = await pay(customer, { amount: 5000, idempotencyKey: "form-1", reference: "UTR-1" });
+      assert.equal(first.duplicate, false);
+      assert.equal(retry.duplicate, true);
+      await assert.rejects(
+        pay(customer, { amount: 5000, idempotencyKey: "form-2", reference: "utr-1" }),
+        /already recorded/
+      );
+      assert.equal((await customerOf(ALICE)).outstandingAmount, 24000);
+      assert.equal(await CreditTransaction.countDocuments({ type: "PAYMENT" }), 1);
+    });
+
+    test("payment details are validated", async () => {
+      await approvedCreditOrder();
+      const customer = await customerOf(ALICE);
+      await assert.rejects(pay(customer, { amount: 0 }), /positive/);
+      await assert.rejects(pay(customer, { amount: -5 }), /positive/);
+      await assert.rejects(pay(customer, { amount: "abc" }), /positive/);
+      await assert.rejects(pay(customer, { amount: 10.123 }), /two decimal/);
+      await assert.rejects(pay(customer, { method: "BARTER" }), /Payment method/);
+      await assert.rejects(pay(customer, { reference: "" }), /reference number is required/);
+      await assert.rejects(pay(customer, { paymentDate: "2999-01-01" }), /future/);
+      assert.equal((await customerOf(ALICE)).outstandingAmount, 29000);
+    });
+
+    test("a reversal restores the balance and order payment status exactly once", async () => {
+      const created = await approvedCreditOrder();
+      const customer = await customerOf(ALICE);
+      const { entry } = await pay(customer, { amount: 29000, reference: "UTR-REV" });
+
+      await assert.rejects(credit.reversePayment({ transactionId: entry._id, reason: "", recordedBy: admin }), /reason is required/);
+      await credit.reversePayment({ transactionId: entry._id, reason: "Cheque bounced", recordedBy: admin });
+      await assert.rejects(
+        credit.reversePayment({ transactionId: entry._id, reason: "again", recordedBy: admin }),
+        /already reversed/
+      );
+
+      assert.equal((await customerOf(ALICE)).outstandingAmount, 29000);
+      assert.equal((await Order.findById(created._id)).paymentStatus, "UNPAID");
+      assert.equal(await credit.ledgerBalance(customer._id), 29000);
+      // The reference can be used again after the payment was reversed.
+      await pay(customer, { amount: 1000, reference: "UTR-REV" });
+    });
+
+    test("adjustments are audited, need a reason and cannot make the balance negative", async () => {
+      await approvedCreditOrder();
+      const customer = await customerOf(ALICE);
+      await assert.rejects(
+        credit.recordAdjustment({ customerId: customer._id, amount: 100, direction: "DECREASE", reason: "", recordedBy: admin }),
+        /reason is required/
+      );
+      await credit.recordAdjustment({ customerId: customer._id, amount: 1000, direction: "DECREASE", reason: "Goodwill discount", recordedBy: admin });
+      await assert.rejects(
+        credit.recordAdjustment({ customerId: customer._id, amount: 99999, direction: "DECREASE", reason: "too much", recordedBy: admin }),
+        /negative/
+      );
+      assert.equal((await customerOf(ALICE)).outstandingAmount, 28000);
+      assert.equal(await credit.ledgerBalance(customer._id), 28000);
+    });
+
+    test("due dates drive overdue status", async () => {
+      const created = await approvedCreditOrder();
+      const fresh = await customerOf(ALICE);
+      let summary = await credit.getAccountSummary(fresh);
+      assert.equal(summary.isOverdue, false);
+      assert.equal(Math.round((summary.nextDueDate - new Date()) / 86400000), 15);
+      assert.equal(summary.availableCredit, 71000);
+      assert.equal(summary.utilizationPercent, 29);
+
+      await Order.updateOne({ _id: created._id }, { $set: { dueDate: new Date(Date.now() - 3 * 86400000) } });
+      summary = await credit.getAccountSummary(fresh);
+      assert.equal(summary.isOverdue, true);
+      assert.equal(summary.overdueAmount, 29000);
+
+      await pay(fresh, { amount: 29000 });
+      summary = await credit.getAccountSummary(await customerOf(ALICE));
+      assert.equal(summary.isOverdue, false);
+    });
+
+    test("payment terms set the due date", async () => {
+      await Customer.updateOne({ whatsappPhone: ALICE }, { $set: { paymentTermsDays: 30 } });
+      const created = await approvedCreditOrder();
+      const order = await Order.findById(created._id);
+      assert.equal(Math.round((order.dueDate - order.approval.approvedAt) / 86400000), 30);
+    });
+
+    test("existing balances migrate once as opening-balance entries without changing them", async () => {
+      await Customer.updateOne({ whatsappPhone: BOB }, { $set: { outstandingAmount: 35000, creditLimit: 100000 } });
+
+      const first = await credit.migrateOpeningBalances();
+      const second = await credit.migrateOpeningBalances();
+
+      assert.equal(first.created, 1);
+      assert.equal(second.created, 0);
+      const customer = await customerOf(BOB);
+      assert.equal(customer.outstandingAmount, 35000);
+      assert.equal(customer.creditEnabled, true);
+      assert.equal((await customerOf(CAROL)).creditEnabled, false);
+      const entries = await CreditTransaction.find({ customerId: customer._id });
+      assert.equal(entries.length, 1);
+      assert.equal(entries[0].type, "OPENING_BALANCE");
+      assert.equal(await credit.ledgerBalance(customer._id), 35000);
+
+      // Example from the brief: 35,000 outstanding, customer pays 15,000.
+      await pay(customer, { amount: 15000 });
+      assert.equal((await customerOf(BOB)).outstandingAmount, 20000);
+      assert.equal((await credit.getAccountSummary(await customerOf(BOB))).availableCredit, 80000);
+    });
+
+    // FerretDB loses concurrent updates, so atomicity can only be shown on real MongoDB.
+    const realMongoOnly = { skip: process.env.TEST_MONGO_FERRETDB_COMPAT === "1" };
+
+    test("concurrent payments never overdraw the balance (real MongoDB only)", realMongoOnly, async () => {
+      await approvedCreditOrder();
+      const customer = await customerOf(ALICE);
+      const results = await Promise.allSettled(
+        Array.from({ length: 10 }, (_, index) => pay(customer, { amount: 5000, reference: `UTR-C${index}` }))
+      );
+      const ok = results.filter((r) => r.status === "fulfilled").length;
+      assert.equal(ok, 5);
+      assert.equal((await customerOf(ALICE)).outstandingAmount, 4000);
+      assert.equal(await credit.ledgerBalance(customer._id), 4000);
+    });
+
+    test("the same payment submitted concurrently is recorded once (real MongoDB only)", realMongoOnly, async () => {
+      await approvedCreditOrder();
+      const customer = await customerOf(ALICE);
+      await Promise.allSettled(
+        Array.from({ length: 6 }, () => pay(customer, { amount: 5000, idempotencyKey: "same-click", reference: "UTR-ONE" }))
+      );
+      assert.equal(await CreditTransaction.countDocuments({ type: "PAYMENT" }), 1);
+      assert.equal((await customerOf(ALICE)).outstandingAmount, 24000);
+    });
+
+    test("concurrent approvals commit the credit sale once (real MongoDB only)", realMongoOnly, async () => {
+      await say(ALICE, "I need 20 bags of basmati rice");
+      const [created] = await ordersOf(ALICE);
+      await Promise.allSettled(
+        Array.from({ length: 5 }, () => approveOrder(created._id, admin, approvalDeps()))
+      );
+      assert.equal((await customerOf(ALICE)).outstandingAmount, 29000);
+      assert.equal(await CreditTransaction.countDocuments({ type: "CREDIT_SALE" }), 1);
+      assert.equal((await productByCode("RICE-BAS-25")).stock, 20);
+    });
+  });
+
+  // ------------------------------------------------------------------
+  describe("account questions from the WhatsApp sender's own records", () => {
+    test("owed amount, available credit, due date and part payments come from the ledger", async () => {
+      await say(ALICE, "I need 20 bags of basmati rice");
+      const [created] = await ordersOf(ALICE);
+      await approveOrder(created._id, "Test Admin", approvalDeps());
+      await credit.recordPayment({ customerId: (await customerOf(ALICE))._id, amount: 9000, method: "CASH", recordedBy: "Test Admin" });
+      // The model may classify these badly, and may even name another customer.
+      overrides.set("How much do I owe?", asIntent("INQUIRE"));
+      overrides.set("How much credit is available?", asIntent("OTHER"));
+      overrides.set("When is my payment due?", asIntent("OTHER"));
+      overrides.set("Can I pay part of my bill?", asIntent("OTHER"));
+
+      const [owe] = await say(ALICE, "How much do I owe?");
+      const [available] = await say(ALICE, "How much credit is available?");
+      const [due] = await say(ALICE, "When is my payment due?");
+      const [part] = await say(ALICE, "Can I pay part of my bill?");
+
+      assert.match(owe.text, /Outstanding balance: INR 20000\.00/);
+      assert.match(available.text, /Available credit: INR 80000\.00/);
+      assert.match(available.text, /Credit limit: INR 100000\.00/);
+      assert.match(due.text, /Next payment due date: \d{4}-\d{2}-\d{2}/);
+      assert.match(due.text, /Outstanding balance: INR 20000\.00/);
+      assert.match(part.text, /Partial payments are accepted/);
+      for (const reply of [owe, available, due, part]) assert.equal(reply.to, ALICE);
+    });
+
+    test("another customer's balance is never revealed", async () => {
+      await Customer.updateOne({ whatsappPhone: BOB }, { $set: { outstandingAmount: 12345 } });
+      await credit.migrateOpeningBalances();
+      overrides.set("How much do I owe?", asIntent("CHECK_CREDIT"));
+
+      const [alice] = await say(ALICE, "How much do I owe?");
+      const [bob] = await say(BOB, "How much do I owe?");
+
+      assert.match(alice.text, /Outstanding balance: INR 0\.00/);
+      assert.doesNotMatch(alice.text, /12345/);
+      assert.match(bob.text, /Outstanding balance: INR 12345\.00/);
+    });
+
+    test("a customer without credit is told so", async () => {
+      overrides.set("How much credit is available?", asIntent("CHECK_CREDIT"));
+      const [reply] = await say(CAROL, "How much credit is available?");
+      assert.match(reply.text, /Credit is not enabled/);
+    });
+  });
+
   describe("priority 5: admin API used by the dashboard", () => {
-    async function adminGet(path) {
+    async function adminGet(path, { method = "GET", body } = {}) {
       const previousToken = process.env.ADMIN_API_TOKEN;
       process.env.ADMIN_API_TOKEN = "workflow-test-admin-token";
       const server = require("../server").listen(0);
       try {
         const response = await fetch(`http://127.0.0.1:${server.address().port}/api/admin${path}`, {
-          headers: { Authorization: "Bearer workflow-test-admin-token" },
+          method,
+          headers: {
+            Authorization: "Bearer workflow-test-admin-token",
+            ...(body ? { "Content-Type": "application/json" } : {}),
+          },
+          ...(body ? { body: JSON.stringify(body) } : {}),
         });
         return { status: response.status, body: await response.json() };
       } finally {
@@ -662,7 +1201,7 @@ describe("isolated order workflow", { skip: !enabled }, () => {
       assert.equal(body.totalOrders, 2);
       assert.equal(body.approvedOrders, 1);
       assert.equal(body.pendingApprovals, 1);
-      assert.equal(body.totalCustomers, 2);
+      assert.equal(body.totalCustomers, 3);
       assert.equal(body.approvedRevenue, 29000);
       assert.ok(body.recentOrders.every((o) => o.customerId && o.customerId.whatsappPhone));
       assert.ok(body.lowStockProducts.some((p) => p.name.startsWith("Maggi") && p.stock === 3));
@@ -684,6 +1223,79 @@ describe("isolated order workflow", { skip: !enabled }, () => {
       assert.ok(body.some((m) => m.direction === "OUTBOUND" && /Basmati/.test(m.text)));
       assert.ok(body.every((m) => !/maggi/i.test(m.text)));
       assert.equal((await adminGet("/customers/not-an-id/messages")).status, 400);
+    });
+
+    test("credit dashboard, payment API, ledger and conversations reflect real records", async () => {
+      await say(ALICE, "I need 20 bags of basmati rice");
+      const [created] = await ordersOf(ALICE);
+      const alice = await customerOf(ALICE);
+
+      const approved = await adminGet(`/orders/${created._id}/approve`, { method: "POST", body: { approvedBy: "Dashboard Admin" } });
+      assert.equal(approved.status, 200);
+
+      const paid = await adminGet(`/customers/${alice._id}/payments`, {
+        method: "POST",
+        body: { amount: 9000, method: "UPI", reference: "UTR-API-1", idempotencyKey: "k1", recordedBy: "Dashboard Admin" },
+      });
+      assert.equal(paid.status, 201);
+      const again = await adminGet(`/customers/${alice._id}/payments`, {
+        method: "POST",
+        body: { amount: 9000, method: "UPI", reference: "UTR-API-1", idempotencyKey: "k1" },
+      });
+      assert.equal(again.status, 200);
+      assert.equal(again.body.duplicate, true);
+      const over = await adminGet(`/customers/${alice._id}/payments`, {
+        method: "POST",
+        body: { amount: 999999, method: "CASH" },
+      });
+      assert.equal(over.status, 409);
+      assert.equal(over.body.code, "OVERPAYMENT");
+
+      const summary = (await adminGet("/credit/summary")).body;
+      assert.equal(summary.totalReceivables, 20000);
+      assert.equal(summary.customersWithBalance.length, 1);
+      assert.equal(summary.customersWithBalance[0].availableCredit, 80000);
+      assert.equal(summary.recentPayments[0].customerId.name, "Alice Traders");
+      assert.equal(summary.totalAvailableCredit, 180000);
+
+      const ledger = (await adminGet(`/customers/${alice._id}/ledger`)).body;
+      assert.equal(ledger.balanceMatchesLedger, true);
+      assert.deepEqual(ledger.entries.map((e) => e.type).sort(), ["CREDIT_SALE", "PAYMENT"]);
+
+      const customers = (await adminGet("/customers")).body;
+      const row = customers.find((c) => c.whatsappPhone === ALICE);
+      assert.equal(row.credit.outstandingAmount, 20000);
+      assert.ok(row.credit.nextDueDate);
+
+      const dashboard = (await adminGet("/dashboard")).body;
+      assert.equal(dashboard.totalReceivables, 20000);
+      assert.equal(dashboard.overdueAccounts, 0);
+      assert.equal(dashboard.recentPayments.length, 1);
+
+      const conversations = (await adminGet("/conversations")).body;
+      assert.equal(conversations.length, 1);
+      assert.equal(conversations[0].customer.whatsappPhone, ALICE);
+      assert.equal(conversations[0].latestOrder.orderNumber, created.orderNumber);
+    });
+
+    test("credit profile updates cannot edit the balance, and rejection needs a reason", async () => {
+      const alice = await customerOf(ALICE);
+      const updated = await adminGet(`/customers/${alice._id}/credit`, {
+        method: "PUT",
+        body: { creditLimit: 50000, creditEnabled: true, paymentTermsDays: 30, outstandingAmount: 1 },
+      });
+      assert.equal(updated.status, 200);
+      assert.equal(updated.body.creditLimit, 50000);
+      assert.equal(updated.body.paymentTermsDays, 30);
+      assert.equal((await customerOf(ALICE)).outstandingAmount, 0);
+      assert.equal((await adminGet(`/customers/${alice._id}/credit`, { method: "PUT", body: { creditLimit: -1 } })).status, 400);
+
+      await say(ALICE, "I need 20 bags of basmati rice");
+      const [pending] = await ordersOf(ALICE);
+      const noReason = await adminGet(`/orders/${pending._id}/reject`, { method: "POST", body: {} });
+      assert.equal(noReason.status, 400);
+      const rejected = await adminGet(`/orders/${pending._id}/reject`, { method: "POST", body: { rejectionReason: "Out of stock soon" } });
+      assert.equal(rejected.status, 200);
     });
   });
 });

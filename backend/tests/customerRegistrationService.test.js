@@ -120,10 +120,10 @@ test("an unmatched product asks for a product name instead of empty variant choi
   assert.doesNotMatch(sentTexts[0], /choose one of the listed product variants/i);
 });
 
-test("credit inquiries use stored customer facts and reject unverified generated numbers", async () => {
+test("credit inquiries are answered from stored account records, never from model text", async () => {
   customer.creditLimit = 1000;
   customer.outstandingAmount = 200;
-  let promptFacts;
+  let generationCalls = 0;
 
   await handleIncomingCustomerMessage(
     createInboundMessage("How much credit do I have?"),
@@ -136,21 +136,29 @@ test("credit inquiries use stored customer facts and reject unverified generated
         items: [],
         needsClarification: false,
       }),
-      generateGroundedResponse: async (request) => {
-        promptFacts = request.facts;
+      accountDeps: {
+        getAccountSummary: async (account) => {
+          assert.equal(account, customer);
+          return {
+            creditEnabled: true,
+            creditLimit: 1000,
+            outstandingAmount: 200,
+            availableCredit: 800,
+            accountStatus: "ACTIVE",
+          };
+        },
+      },
+      generateGroundedResponse: async () => {
+        generationCalls += 1;
         return "Your credit is 999999.";
       },
     }
   );
 
-  assert.deepEqual(promptFacts.credit, {
-    creditLimit: 1000,
-    outstandingBalance: 200,
-    availableCredit: 800,
-  });
-  assert.match(sentTexts[0], /1000/);
-  assert.match(sentTexts[0], /200/);
-  assert.match(sentTexts[0], /800/);
+  assert.equal(generationCalls, 0);
+  assert.match(sentTexts[0], /INR 1000\.00/);
+  assert.match(sentTexts[0], /INR 200\.00/);
+  assert.match(sentTexts[0], /INR 800\.00/);
   assert.doesNotMatch(sentTexts[0], /999999/);
 });
 

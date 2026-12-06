@@ -8,6 +8,14 @@ const Message = require("../models/Message");
 const { getProductPrice, getProductStock } = require("./productService");
 const { matchesProductConstraints } = require("./productMatchingService");
 const { unitsMatch } = require("./unitService");
+const {
+  CreditError,
+  evaluateOrderCredit,
+  applyCreditSale,
+  rollbackCreditSale,
+  getCreditProfile,
+  addDays,
+} = require("./creditService");
 const { sendWhatsAppText } = require("./whatsappService");
 const { sendTwilioWhatsAppText } = require("./twilioWhatsAppService");
 
@@ -104,16 +112,15 @@ async function createValidatedOrder({ customer, conversation, originalMessage, m
   }
 
   const totalAmount = items.reduce((total, item) => total + item.subtotal, 0);
-  const availableCredit =
-    Number(customer.creditLimit || 0) - Number(customer.outstandingAmount || 0);
-  const creditExceeded = availableCredit < totalAmount;
+  const credit = evaluateOrderCredit(customer, totalAmount);
+  const creditExceeded = credit.status !== "AVAILABLE";
 
   let status = "PENDING_APPROVAL";
   let heldReason = null;
   if (insufficientStock) status = "NEEDS_CLARIFICATION";
   if (creditExceeded) {
     status = "ON_HOLD";
-    heldReason = "Insufficient customer credit.";
+    heldReason = credit.reason;
   }
 
   let order;
@@ -132,11 +139,12 @@ async function createValidatedOrder({ customer, conversation, originalMessage, m
         details: stockDetails,
       },
       creditValidation: {
-        status: creditExceeded ? "INSUFFICIENT" : "AVAILABLE",
-        availableCredit,
+        status: credit.status,
+        availableCredit: credit.availableCredit,
         details: {
-          creditLimit: Number(customer.creditLimit || 0),
-          outstandingAmount: Number(customer.outstandingAmount || 0),
+          creditLimit: credit.creditLimit,
+          outstandingAmount: credit.outstandingAmount,
+          reason: credit.reason,
         },
       },
       approval: heldReason ? { heldReason, heldAt: new Date() } : {},
@@ -228,16 +236,14 @@ async function updatePendingOrder({ orderId, customer, conversation, matchedItem
   }
 
   const totalAmount = items.reduce((total, item) => total + item.subtotal, 0);
-  const creditLimit = Number(customer.creditLimit || 0);
-  const outstandingAmount = Number(customer.outstandingAmount || 0);
-  const availableCredit = creditLimit - outstandingAmount;
-  const creditExceeded = availableCredit < totalAmount;
+  const credit = evaluateOrderCredit(customer, totalAmount);
+  const creditExceeded = credit.status !== "AVAILABLE";
   const status = creditExceeded
     ? "ON_HOLD"
     : insufficientStock
       ? "NEEDS_CLARIFICATION"
       : "PENDING_APPROVAL";
-  const heldReason = creditExceeded ? "Insufficient customer credit." : null;
+  const heldReason = creditExceeded ? credit.reason : null;
 
   const updatedOrder = await Order.findOneAndUpdate(
     {
@@ -255,9 +261,13 @@ async function updatePendingOrder({ orderId, customer, conversation, matchedItem
           details: stockDetails,
         },
         creditValidation: {
-          status: creditExceeded ? "INSUFFICIENT" : "AVAILABLE",
-          availableCredit,
-          details: { creditLimit, outstandingAmount },
+          status: credit.status,
+          availableCredit: credit.availableCredit,
+          details: {
+            creditLimit: credit.creditLimit,
+            outstandingAmount: credit.outstandingAmount,
+            reason: credit.reason,
+          },
         },
         approval: {
           approvedBy: null,
@@ -318,7 +328,11 @@ async function sendOrderStatusNotification(order, customer, kind, dependencies =
     claimed.approval && claimed.approval.rejectionReason;
   const messageText =
     kind === "approval"
-      ? `Your order ${claimed.orderNumber} has been approved.`
+      ? `Your order ${claimed.orderNumber} has been approved.${
+          claimed.paymentMode === "CREDIT" && claimed.dueDate
+            ? ` Payment of INR ${Number(claimed.totalAmount).toFixed(2)} is due by ${new Date(claimed.dueDate).toISOString().slice(0, 10)}.`
+            : ""
+        }`
       : [
           `Your order ${claimed.orderNumber} has been rejected.`,
           rejectionReason ? `Reason: ${rejectionReason}` : null,
@@ -381,7 +395,11 @@ async function sendOrderStatusNotification(order, customer, kind, dependencies =
   }
 }
 
-async function approveOrder(orderId, approvedBy, dependencies = {}) {
+const NON_CREDIT_MODES = ["CASH", "UPI", "BANK_TRANSFER", "CHEQUE"];
+
+// options.paymentMode: CREDIT (default) or a mode the customer paid by.
+// options.creditException: { reason } authorizes an over-limit credit sale.
+async function approveOrder(orderId, approvedBy, dependencies = {}, options = {}) {
   if (!approvedBy) throw new Error("Admin identity is required.");
 
   let order = await Order.findById(orderId);
@@ -398,6 +416,50 @@ async function approveOrder(orderId, approvedBy, dependencies = {}) {
   }
   if (!["PENDING_APPROVAL", "ON_HOLD"].includes(order.status)) {
     throw new Error(`Order cannot be approved from status ${order.status}.`);
+  }
+
+  const paymentMode = String(options.paymentMode || "CREDIT").toUpperCase();
+  if (paymentMode !== "CREDIT" && !NON_CREDIT_MODES.includes(paymentMode)) {
+    throw new CreditError("Unsupported payment mode.", 400, "BAD_PAYMENT_MODE");
+  }
+  const isCredit = paymentMode === "CREDIT";
+  let exception = null;
+  if (options.creditException) {
+    const reason =
+      typeof options.creditException.reason === "string"
+        ? options.creditException.reason.trim()
+        : "";
+    if (!reason) {
+      throw new CreditError("A reason is required to authorize an over-limit credit sale.", 400, "EXCEPTION_REASON");
+    }
+    if (!isCredit) {
+      throw new CreditError("A credit exception only applies to credit sales.", 400, "EXCEPTION_MODE");
+    }
+    exception = { reason };
+  }
+
+  // Backend-owned credit recheck against the current customer record.
+  if (isCredit) {
+    const check = evaluateOrderCredit(customer, order.totalAmount);
+    const blocked =
+      check.status === "ACCOUNT_RESTRICTED" ||
+      check.status === "NOT_ENABLED" ||
+      (check.status === "INSUFFICIENT" && !exception);
+    if (blocked) {
+      await Order.updateOne(
+        { _id: order._id, status: order.status },
+        {
+          $set: {
+            status: "ON_HOLD",
+            "approval.heldReason": check.reason,
+            "approval.heldAt": new Date(),
+            "creditValidation.status": check.status,
+            "creditValidation.availableCredit": check.availableCredit,
+          },
+        }
+      );
+      throw new CreditError(check.reason, 409, check.status);
+    }
   }
 
   const claimed = await Order.findOneAndUpdate(
@@ -420,7 +482,7 @@ async function approveOrder(orderId, approvedBy, dependencies = {}) {
   }
 
   const deducted = [];
-  let creditIncremented = false;
+  let saleResult = null;
   try {
     for (const item of claimed.items) {
       const updated = await Product.findOneAndUpdate(
@@ -450,38 +512,52 @@ async function approveOrder(orderId, approvedBy, dependencies = {}) {
       deducted.push(item);
     }
 
-    const updatedCustomer = await Customer.findOneAndUpdate(
-      {
-        _id: customer._id,
-        $expr: {
-          $lte: [
-            {
-              $add: [
-                { $ifNull: ["$outstandingAmount", 0] },
-                claimed.totalAmount,
-              ],
-            },
-            { $ifNull: ["$creditLimit", 0] },
-          ],
-        },
+    const approvedAt = new Date();
+    const fields = {
+      status: "APPROVED",
+      approval: {
+        approvedBy,
+        approvedAt,
+        rejectionReason: null,
+        heldReason: null,
+        heldAt: null,
       },
-      { $inc: { outstandingAmount: claimed.totalAmount } },
-      { new: true }
-    );
-    if (!updatedCustomer) {
-      throw new Error("Insufficient customer credit.");
-    }
-    customer = updatedCustomer;
-    creditIncremented = true;
-
-    claimed.status = "APPROVED";
-    claimed.approval = {
-      approvedBy,
-      approvedAt: new Date(),
-      rejectionReason: null,
-      heldReason: null,
-      heldAt: null,
+      paymentMode,
     };
+    if (isCredit) {
+      customer = await Customer.findById(claimed.customerId);
+      const before = getCreditProfile(customer);
+      saleResult = await applyCreditSale({
+        customer,
+        order: claimed,
+        recordedBy: approvedBy,
+        exception,
+      });
+      const after = saleResult.applied
+        ? saleResult.customer
+        : await Customer.findById(claimed.customerId);
+      customer = after;
+      fields.paymentStatus = "UNPAID";
+      fields.amountPaid = 0;
+      fields.dueDate = addDays(approvedAt, before.paymentTermsDays);
+      fields.creditApproval = {
+        exception: Boolean(exception),
+        reason: exception ? exception.reason : null,
+        authorizedBy: exception ? approvedBy : null,
+        authorizedAt: exception ? approvedAt : null,
+        outstandingBefore: saleResult.applied
+          ? Math.round((after.outstandingAmount - claimed.totalAmount) * 100) / 100
+          : null,
+        outstandingAfter: after.outstandingAmount,
+        creditLimit: before.limit,
+      };
+      claimed.paymentStatus = fields.paymentStatus;
+    } else {
+      fields.paymentStatus = "PAID";
+      fields.amountPaid = claimed.totalAmount;
+      fields.dueDate = null;
+    }
+    Object.assign(claimed, fields);
     await claimed.save();
 
     if (claimed.conversationId) {
@@ -495,27 +571,35 @@ async function approveOrder(orderId, approvedBy, dependencies = {}) {
         $inc: { stock: item.quantity, stockQuantity: item.quantity },
       });
     }
-    if (creditIncremented) {
-      await Customer.findByIdAndUpdate(customer._id, {
-        $inc: { outstandingAmount: -claimed.totalAmount },
-      });
+    if (isCredit) {
+      await rollbackCreditSale({ customerId: claimed.customerId, orderId: claimed._id });
     }
-    claimed.status = "ON_HOLD";
-    claimed.approval = {
+    const failure = await Order.findById(claimed._id);
+    failure.status = "ON_HOLD";
+    failure.approval = {
       approvedBy: null,
       approvedAt: null,
       rejectionReason: null,
       heldReason: error.message,
       heldAt: new Date(),
     };
-    await claimed.save();
+    await failure.save();
     throw error;
   }
 
-  await sendOrderStatusNotification(claimed, customer, "approval", dependencies);
+  // The approval is committed; a failed customer notification must not look
+  // like a failed approval. It is marked FAILED and re-sent on a retry.
+  let notificationFailed = false;
+  try {
+    await sendOrderStatusNotification(claimed, customer, "approval", dependencies);
+  } catch (error) {
+    notificationFailed = true;
+    console.warn("Approval notification failed:", error.message);
+  }
   return {
     order: (await Order.findById(claimed._id)) || claimed,
     approved: true,
+    notificationFailed,
   };
 }
 
@@ -551,7 +635,13 @@ async function rejectOrder(orderId, rejectionReason, dependencies = {}) {
   }
   const customer = await Customer.findById(order.customerId);
   if (!customer) throw new Error("Customer not found.");
-  await sendOrderStatusNotification(order, customer, "rejection", dependencies);
+  // The rejection is committed; a failed notification is marked FAILED and
+  // re-sent when the rejection is repeated.
+  try {
+    await sendOrderStatusNotification(order, customer, "rejection", dependencies);
+  } catch (error) {
+    console.warn("Rejection notification failed:", error.message);
+  }
   return (await Order.findById(order._id)) || order;
 }
 

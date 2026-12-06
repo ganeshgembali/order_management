@@ -15,6 +15,12 @@ const {
 const { getProductPrice, getProductStock } = require("./productService");
 const { normalizeUnit, unitsMatch } = require("./unitService");
 const {
+  detectAccountIntent,
+  resolveOrderStatusReply,
+  buildCreditReply,
+  buildPaymentDueReply,
+} = require("./customerAccountService");
+const {
   createValidatedOrder,
   updatePendingOrder,
 } = require("./orderService");
@@ -615,10 +621,15 @@ function formatOrderReceipt(order) {
   ];
 
   if (order.status === "ON_HOLD") {
-    if (order.creditValidation?.status === "INSUFFICIENT") {
+    const creditStatus = order.creditValidation?.status;
+    if (creditStatus === "INSUFFICIENT") {
       lines.push(
         `Reason: Total ${money(order.totalAmount)} exceeds available credit ${money(order.creditValidation.availableCredit)}.`
       );
+    } else if (creditStatus === "NOT_ENABLED") {
+      lines.push("Reason: Credit is not enabled for your account, so this order needs an administrator's review for payment.");
+    } else if (creditStatus === "ACCOUNT_RESTRICTED") {
+      lines.push("Reason: Your account is currently restricted, so this order needs an administrator's review.");
     }
     lines.push(
       `Status: On hold for review${order.approval?.heldReason ? ` (${order.approval.heldReason})` : ""}. This request is not approved or confirmed.`
@@ -878,8 +889,49 @@ async function handleNonOrderIntent({
   matchItem,
   dependencies,
 }) {
-  const { intent, language } = extraction;
+  const { language } = extraction;
+  let { intent } = extraction;
   const facts = {};
+
+  // Account questions are answered from the sender's own records only; the
+  // customer is the authenticated WhatsApp sender, never a model-supplied name.
+  const hasProducts = (extraction.items || []).some((item) => item.requestedName);
+  if (
+    intent === "CHECK_ORDER_STATUS" ||
+    (extraction.orderNumber && intent !== "CANCEL" && !hasProducts)
+  ) {
+    intent = "CHECK_ORDER_STATUS";
+  }
+  if (["CHECK_ORDER_STATUS", "CHECK_CREDIT", "CHECK_PAYMENT_DUE"].includes(intent)) {
+    const accountDeps = dependencies.accountDeps || {};
+    const reply =
+      intent === "CHECK_ORDER_STATUS"
+        ? await withProcessingStage("order_status_lookup", () =>
+            resolveOrderStatusReply(
+              {
+                customer,
+                orderNumber: extraction.orderNumber,
+                text: message.text,
+              },
+              accountDeps
+            )
+          )
+        : intent === "CHECK_CREDIT"
+          ? await withProcessingStage("credit_account_lookup", () =>
+              buildCreditReply(customer, accountDeps)
+            )
+          : await withProcessingStage("payment_due_lookup", () =>
+              buildPaymentDueReply(customer, accountDeps)
+            );
+    await sendAndSaveText(
+      customer.whatsappPhone,
+      reply,
+      customer,
+      conversation,
+      sendText
+    );
+    return;
+  }
 
   if (intent === "CHECK_CREDIT") {
     const creditLimit = Number(customer.creditLimit || 0);
@@ -988,7 +1040,14 @@ const KNOWN_UNIT_WORDS = new Set(
   ].map(normalizeUnit)
 );
 
-const PASS_THROUGH_INTENTS = ["INQUIRE", "CHECK_STOCK", "CHECK_CREDIT", "CANCEL"];
+const PASS_THROUGH_INTENTS = [
+  "INQUIRE",
+  "CHECK_STOCK",
+  "CHECK_CREDIT",
+  "CHECK_ORDER_STATUS",
+  "CHECK_PAYMENT_DUE",
+  "CANCEL",
+];
 
 function isOrderRequest(extraction) {
   return Boolean(
@@ -1034,6 +1093,10 @@ async function handlePendingClarification({
 }) {
   const pending = conversation.pendingClarification;
   const text = message.text.trim();
+
+  // Order-status and account questions always take priority over a stale
+  // product clarification; the clarification itself stays open.
+  if (detectAccountIntent(text)) return { handled: false };
   const itemIndex = Number.isInteger(pending.itemIndex) ? pending.itemIndex : 0;
   const draftItem = conversation.draftItems[itemIndex];
 
@@ -1375,14 +1438,31 @@ async function handleIncomingCustomerMessage(
               message
             )
           );
+          let extractionError = null;
           try {
             extraction = await withProcessingStage("intent_extraction", () =>
               (dependencies.extractOrder || extractOrder)(message.text, context)
             );
           } catch (error) {
+            extractionError = error;
+            // Account questions do not need the model: answer them from the
+            // sender's own records using the deterministic classifier.
+            const accountIntent = detectAccountIntent(message.text);
+            if (accountIntent) {
+              const numberMatch = /ORD-\d{4}-\d{3,}/i.exec(message.text);
+              extraction = {
+                intent: accountIntent,
+                language: "English",
+                items: [],
+                needsClarification: false,
+                orderNumber: numberMatch ? numberMatch[0].toUpperCase() : null,
+              };
+            }
+          }
+          if (!extraction) {
             console.warn(
               "WhatsApp intent extraction failed:",
-              getErrorLogDetails(error, {
+              getErrorLogDetails(extractionError, {
                 stage: "intent_extraction",
                 messageId: message.messageId,
                 sensitiveValues: [
@@ -1405,6 +1485,15 @@ async function handleIncomingCustomerMessage(
         }
 
         if (extraction.intent !== "PLACE_ORDER") {
+          const accountIntent = detectAccountIntent(message.text);
+          if (
+            accountIntent &&
+            !["CHECK_ORDER_STATUS", "CHECK_CREDIT", "CHECK_PAYMENT_DUE"].includes(
+              extraction.intent
+            )
+          ) {
+            extraction = { ...extraction, intent: accountIntent };
+          }
           await withProcessingStage(
             "grounded_response_and_catalogue_lookup",
             () =>

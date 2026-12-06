@@ -33,6 +33,8 @@ class OrderExtractionTests(unittest.TestCase):
             "INQUIRE",
             "CHECK_STOCK",
             "CHECK_CREDIT",
+            "CHECK_ORDER_STATUS",
+            "CHECK_PAYMENT_DUE",
             "CANCEL",
             "OTHER",
         ):
@@ -53,6 +55,12 @@ class OrderExtractionTests(unittest.TestCase):
                 )
                 self.assertEqual(result.intent, intent)
                 self.assertIn("5 Maggi boxes", generate.call_args.args[0])
+
+    def test_prompt_defines_account_intents_without_requiring_a_product(self):
+        prompt = app_module.build_order_extraction_prompt("What is my order status?")
+        for intent in ("CHECK_ORDER_STATUS", "CHECK_PAYMENT_DUE", "CHECK_CREDIT"):
+            self.assertIn(intent, prompt)
+        self.assertIn("never requiring a product", prompt)
 
     def test_missing_quantity_is_preserved_for_clarification(self):
         parsed = app_module.parse_extraction_json(

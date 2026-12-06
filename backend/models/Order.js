@@ -79,7 +79,14 @@ const orderSchema = new mongoose.Schema(
     creditValidation: {
       status: {
         type: String,
-        enum: ["NOT_CHECKED", "AVAILABLE", "INSUFFICIENT", "FAILED"],
+        enum: [
+          "NOT_CHECKED",
+          "AVAILABLE",
+          "INSUFFICIENT",
+          "NOT_ENABLED",
+          "ACCOUNT_RESTRICTED",
+          "FAILED",
+        ],
         default: "NOT_CHECKED",
       },
       availableCredit: {
@@ -130,6 +137,29 @@ const orderSchema = new mongoose.Schema(
       type: String,
       enum: ["UNPAID", "PARTIAL", "PAID", "REFUNDED"],
       default: "UNPAID",
+    },
+    paymentMode: {
+      type: String,
+      enum: ["CREDIT", "CASH", "UPI", "BANK_TRANSFER", "CHEQUE"],
+      default: "CREDIT",
+    },
+    amountPaid: {
+      type: Number,
+      min: 0,
+      default: 0,
+    },
+    dueDate: {
+      type: Date,
+      default: null,
+    },
+    creditApproval: {
+      exception: { type: Boolean, default: false },
+      reason: { type: String, default: null },
+      authorizedBy: { type: String, default: null },
+      authorizedAt: { type: Date, default: null },
+      outstandingBefore: { type: Number, default: null },
+      outstandingAfter: { type: Number, default: null },
+      creditLimit: { type: Number, default: null },
     },
     approval: {
       approvedBy: {

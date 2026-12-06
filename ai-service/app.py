@@ -14,6 +14,8 @@ Intent = Literal[
     "INQUIRE",
     "CHECK_STOCK",
     "CHECK_CREDIT",
+    "CHECK_ORDER_STATUS",
+    "CHECK_PAYMENT_DUE",
     "CANCEL",
     "OTHER",
 ]
@@ -162,7 +164,12 @@ def build_order_extraction_prompt(
         '"brand":null,"quantity":10,"unit":"box","packSize":null}],"needsClarification":false,'
         '"orderNumber":null}\n'
         "Intent rules: PLACE_ORDER for ordering; INQUIRE for product information; "
-        "CHECK_STOCK for availability; CHECK_CREDIT for customer credit; CANCEL for a "
+        "CHECK_STOCK for availability; CHECK_CREDIT for the customer's own credit limit, "
+        "available credit, outstanding balance or how much they owe; CHECK_PAYMENT_DUE for "
+        "payment due dates, overdue amounts or paying part of a bill; CHECK_ORDER_STATUS "
+        "for the status of the customer's own order or latest order (for example 'what is "
+        "my order status', 'is my order confirmed', 'where is my order'), never requiring "
+        "a product; CANCEL for a "
         "cancellation request; OTHER otherwise. Extract every explicitly requested "
         "product, including multiple products. Understand typos, abbreviations, and "
         "mixed languages without changing the product identity. Do not invent catalogue "

@@ -9,7 +9,8 @@
     "test": "node --test",
     "test:workflow": "node --test tests/orderWorkflow.integration.test.js",
     "import:sample-catalogue": "node scripts/importSampleCatalogue.js",
-    "reindex:products": "node scripts/reindexProducts.js"
+    "reindex:products": "node scripts/reindexProducts.js",
+    "migrate:credit": "node scripts/migrateCreditLedger.js"
   },
   "engines": {
     "node": ">=20"

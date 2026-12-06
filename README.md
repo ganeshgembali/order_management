@@ -166,6 +166,7 @@ copy ai-service\.env.example ai-service\.env
 cd backend
 npm ci
 npm run import:sample-catalogue
+npm run migrate:credit
 cd ..
 
 cd frontend
@@ -215,6 +216,8 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 | `ai-service/.env` | `SIE_BASE_URL`, `SIE_API_KEY` | SIE endpoint and key |
 | `ai-service/.env` | `SIE_LLM_MODEL` | Qwen chat model name (extraction, reranking, grounded replies). No default. |
 | `ai-service/.env` | `SIE_EMBEDDING_MODEL` | `BAAI/bge-m3` (1024 dimensions) |
+| `backend/.env` (optional) | `PRODUCT_RERANK_CONFIDENCE_THRESHOLD`, `AI_SERVICE_TIMEOUT_MS`, `PORT`, `FRONTEND_ORIGIN` | Tuning; working defaults |
+| `frontend` (optional) | `VITE_API_BASE_URL` | Backend address for the dashboard (default `http://localhost:5000`) |
 | `backend/.env` (tests only) | `TEST_MONGO_URI`, `TEST_MONGO_EXPECTED_DATABASE`, `TEST_MONGO_ALLOWED_HOSTNAME`, `RUN_ISOLATED_WORKFLOW_TESTS` | Dedicated test database for `npm run test:workflow` |
 
 ### Order workflow tests on a dedicated MongoDB
@@ -341,7 +344,50 @@ OCR-processed or transcribed into orders.
   stock and credit; approval/rejection notifications use the configured
   WhatsApp provider.
 - Admin API routes are protected by the Bearer token configured in
-  `ADMIN_API_TOKEN`.
+  `ADMIN_API_TOKEN`. The dashboard checks a token with `GET /api/admin/session`
+  before storing it in `sessionStorage`; invalid tokens are never stored.
+
+## WhatsApp account questions
+
+Customers can ask about their own orders and account. The customer is always
+the authenticated WhatsApp sender, and every value in the reply is read from
+MongoDB by the backend. Qwen only classifies the question; it never supplies
+an amount, status or date.
+
+| Customer asks | Intent | Reply contains |
+| --- | --- | --- |
+| "What is my order status?", "Where is my order?", "Show my latest order", "What happened to order ORD-2026-0001?" | `CHECK_ORDER_STATUS` | Order number, products and quantities, total, status, payment status, hold or rejection reason, due amount and date. With several open orders, the customer is asked which one. |
+| "How much do I owe?", "How much credit is available?" | `CHECK_CREDIT` | Credit limit, outstanding balance, available credit |
+| "When is my payment due?", "Can I pay part of my bill?" | `CHECK_PAYMENT_DUE` | Outstanding balance, next due date, overdue amount |
+
+Status and account questions take priority over an open product
+clarification, and they still work if the AI service is unavailable.
+
+## Credit sales and payments
+
+- **Credit profile** (Customers > customer > Credit profile): credit
+  enabled, credit limit, payment terms in days and account status. A
+  customer with credit disabled or a zero limit is never given credit
+  automatically; the order is held and the customer is told why.
+- **Order approval**: the admin chooses how the sale is paid. *Credit* adds
+  the total to the outstanding balance after re-checking available credit, and
+  sets a due date from the payment terms. *Cash, UPI, bank transfer* or
+  *cheque* records the order as paid and leaves credit untouched. An admin can
+  approve an over-limit credit sale only by recording a reason; it is stored on
+  the order and in the ledger.
+- **Payments** (Record payment): full or partial; cash, UPI, bank transfer or
+  cheque; reference number (required except for cash), payment date and notes.
+  Overpayments are rejected. A reference already recorded for the customer is
+  rejected, and resubmitting the same form is recorded once. Payments are
+  applied to the oldest unpaid credit orders first.
+- **Ledger** (`credit_transactions` collection): every opening balance,
+  credit sale, payment, adjustment and reversal, with order number, date and
+  the admin who recorded it. `Customer.outstandingAmount` is kept as a
+  synchronized snapshot of the ledger total, and the customer screen warns if
+  the two ever differ. Balance changes happen only through ledger entries.
+- **Migration**: on startup (or `npm run migrate:credit`), each customer's
+  existing non-zero `outstandingAmount` is recorded once as an opening-balance
+  entry. Running it again creates nothing, and balances are never reset.
 
 ## Tests and checks
 
