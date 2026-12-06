@@ -49,7 +49,7 @@ const draftItemSchema = new mongoose.Schema(
       },
     ],
     packSize: {
-      type: Number,
+      type: String,
       default: null,
     },
   },

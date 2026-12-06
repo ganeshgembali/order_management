@@ -1,5 +1,7 @@
 const assert = require("node:assert/strict");
 const { test } = require("node:test");
+const mongoose = require("mongoose");
+const Conversation = require("../models/Conversation");
 
 const {
   cosineSimilarity,
@@ -53,6 +55,32 @@ test("product matching enforces requested brand and pack size", () => {
   assert.equal(
     matchesProductConstraints({ unit: "tin" }, product),
     false
+  );
+});
+
+test("conversation drafts accept extracted pack sizes and keep them matchable", () => {
+  const conversation = new Conversation({
+    customerId: new mongoose.Types.ObjectId(),
+    draftItems: [
+      {
+        requestedName: "Maggi noodles",
+        packSize: "12-pack",
+      },
+    ],
+  });
+
+  assert.equal(conversation.validateSync(), undefined);
+  assert.equal(
+    matchesProductConstraints(
+      conversation.draftItems[0],
+      {
+        name: "Maggi Noodles 12-Pack Box",
+        brand: "Maggi",
+        packSize: 12,
+        unit: "box",
+      }
+    ),
+    true
   );
 });
 
