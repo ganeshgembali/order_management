@@ -2,39 +2,42 @@ const mongoose = require("mongoose");
 const Customer = require("../models/Customer");
 const Product = require("../models/Product");
 const Order = require("../models/Order");
+const Counter = require("../models/Counter");
 const Conversation = require("../models/Conversation");
 const Message = require("../models/Message");
 const { getProductPrice, getProductStock } = require("./productService");
 const { matchesProductConstraints } = require("./productMatchingService");
+const { unitsMatch } = require("./unitService");
 const { sendWhatsAppText } = require("./whatsappService");
 const { sendTwilioWhatsAppText } = require("./twilioWhatsAppService");
 
-function unitsMatch(requestedUnit, productUnit) {
-  if (!requestedUnit) return true;
-  if (!productUnit) return false;
-  function singular(unit) {
-    const value = String(unit).toLowerCase().trim();
-    if (value.endsWith("boxes")) return value.slice(0, -2);
-    if (value.endsWith("es")) return value.slice(0, -2);
-    if (value.endsWith("s")) return value.slice(0, -1);
-    return value;
-  }
-  return singular(requestedUnit) === singular(productUnit);
-}
-
+// Order numbers come from an atomic per-year counter, so two orders created at
+// the same instant can never receive the same number. A new counter is seeded
+// from the highest existing number so earlier orders are never reused.
 async function generateOrderNumber() {
-  const prefix = `ORD-${new Date().getFullYear()}`;
-  for (let attempt = 0; attempt < 10; attempt += 1) {
+  const year = new Date().getFullYear();
+  const prefix = `ORD-${year}`;
+  const counterId = `order-number-${year}`;
+
+  const existingCounter = await Counter.exists({ _id: counterId });
+  if (!existingCounter) {
     const latest = await Order.findOne({ orderNumber: new RegExp(`^${prefix}-`) })
-      .sort({ createdAt: -1 })
+      .sort({ orderNumber: -1 })
       .lean();
-    const lastNumber = latest
-      ? Number(String(latest.orderNumber).split("-").pop())
-      : 0;
-    const candidate = `${prefix}-${String(lastNumber + 1).padStart(4, "0")}`;
-    return candidate;
+    const seed = latest ? Number(String(latest.orderNumber).split("-").pop()) || 0 : 0;
+    try {
+      await Counter.create({ _id: counterId, seq: seed });
+    } catch (error) {
+      if (!error || error.code !== 11000) throw error;
+    }
   }
-  throw new Error("Unable to allocate an order number.");
+
+  const counter = await Counter.findOneAndUpdate(
+    { _id: counterId },
+    { $inc: { seq: 1 } },
+    { new: true }
+  );
+  return `${prefix}-${String(counter.seq).padStart(4, "0")}`;
 }
 
 async function createValidatedOrder({ customer, conversation, originalMessage, matchedItems }) {
@@ -517,6 +520,10 @@ async function approveOrder(orderId, approvedBy, dependencies = {}) {
 }
 
 async function rejectOrder(orderId, rejectionReason, dependencies = {}) {
+  if (typeof rejectionReason !== "string" || !rejectionReason.trim()) {
+    throw new Error("A rejection reason is required.");
+  }
+  rejectionReason = rejectionReason.trim();
   let order = await Order.findOneAndUpdate(
     {
       _id: orderId,
@@ -525,7 +532,7 @@ async function rejectOrder(orderId, rejectionReason, dependencies = {}) {
     {
       $set: {
         status: "REJECTED",
-        "approval.rejectionReason": rejectionReason || "Rejected by admin",
+        "approval.rejectionReason": rejectionReason,
       },
     },
     { new: true }
@@ -549,6 +556,7 @@ async function rejectOrder(orderId, rejectionReason, dependencies = {}) {
 }
 
 module.exports = {
+  generateOrderNumber,
   createValidatedOrder,
   updatePendingOrder,
   approveOrder,

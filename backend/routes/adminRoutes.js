@@ -1,8 +1,10 @@
 const express = require("express");
+const mongoose = require("mongoose");
 const Customer = require("../models/Customer");
 const Product = require("../models/Product");
 const Order = require("../models/Order");
 const Message = require("../models/Message");
+const Conversation = require("../models/Conversation");
 const {
   reindexProduct,
   reindexAllProducts,
@@ -39,24 +41,70 @@ router.get("/dashboard", async (_req, res, next) => {
       pendingApprovals,
       approvedOrders,
       heldOrders,
+      needsClarificationOrders,
+      rejectedOrders,
       totalCustomers,
       recentMessages,
       recentOrders,
+      revenue,
+      stockProducts,
+      activeConversations,
+      recentConversations,
     ] = await Promise.all([
       Order.countDocuments(),
       Order.countDocuments({ status: "PENDING_APPROVAL" }),
       Order.countDocuments({ status: "APPROVED" }),
       Order.countDocuments({ status: "ON_HOLD" }),
+      Order.countDocuments({ status: "NEEDS_CLARIFICATION" }),
+      Order.countDocuments({ status: "REJECTED" }),
       Customer.countDocuments(),
-      Message.find().sort({ createdAt: -1 }).limit(10).lean(),
-      Order.find().sort({ createdAt: -1 }).limit(10).lean(),
+      Message.find()
+        .sort({ createdAt: -1 })
+        .limit(10)
+        .populate("customerId", "name whatsappPhone")
+        .lean(),
+      Order.find()
+        .sort({ createdAt: -1 })
+        .limit(10)
+        .populate("customerId", "name whatsappPhone creditLimit outstandingAmount")
+        .lean(),
+      Order.aggregate([
+        { $match: { status: "APPROVED" } },
+        { $group: { _id: null, total: { $sum: "$totalAmount" } } },
+      ]),
+      Product.find({ isActive: true })
+        .select("name unit stock stockQuantity reorderLevel")
+        .lean(),
+      Conversation.countDocuments({ status: "ACTIVE" }),
+      Conversation.find()
+        .sort({ lastActivityAt: -1 })
+        .limit(10)
+        .select("customerId state status lastActivityAt orderId")
+        .populate("customerId", "name whatsappPhone")
+        .lean(),
     ]);
+    const lowStockProducts = stockProducts
+      .map((product) => ({
+        _id: product._id,
+        name: product.name,
+        unit: product.unit,
+        stock: getProductStock(product),
+        reorderLevel: Number(product.reorderLevel || 0),
+      }))
+      .filter((product) => product.stock <= product.reorderLevel)
+      .sort((left, right) => left.stock - right.stock);
     res.json({
       totalOrders,
       pendingApprovals,
       approvedOrders,
       heldOrders,
+      needsClarificationOrders,
+      rejectedOrders,
       totalCustomers,
+      approvedRevenue: revenue[0] ? revenue[0].total : 0,
+      lowStockProducts,
+      activeConversations,
+      recentConversations,
       recentMessages,
       recentOrders,
     });
@@ -294,6 +342,9 @@ router.post("/orders/:id/reject", async (req, res, next) => {
     if (error.message === "Order not found.") {
       return res.status(404).json({ error: error.message });
     }
+    if (/rejection reason is required/.test(error.message)) {
+      return res.status(400).json({ error: error.message });
+    }
     if (/cannot be rejected/.test(error.message)) {
       return res.status(409).json({ error: error.message });
     }
@@ -328,6 +379,23 @@ router.post("/orders/:id/hold", async (req, res, next) => {
 router.get("/customers", async (_req, res, next) => {
   try {
     res.json(await Customer.find().sort({ createdAt: -1 }).lean());
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get("/customers/:id/messages", async (req, res, next) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ error: "Invalid customer ID." });
+    }
+    const limit = Math.min(Math.max(Number.parseInt(req.query.limit, 10) || 100, 1), 500);
+    const messages = await Message.find({ customerId: req.params.id })
+      .sort({ createdAt: -1 })
+      .limit(limit)
+      .select("direction type text caption conversationId createdAt deliveryStatus")
+      .lean();
+    res.json(messages.reverse());
   } catch (error) {
     next(error);
   }

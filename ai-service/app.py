@@ -61,9 +61,9 @@ class OrderExtractionRequest(StrictModel):
 
 class OrderExtractionResponse(StrictModel):
     intent: Intent
-    language: str = Field(min_length=1)
+    language: str = Field(default="English", min_length=1)
     items: list[OrderItem] = Field(default_factory=list)
-    needsClarification: bool
+    needsClarification: bool = False
     orderNumber: str | None = None
 
 
@@ -101,7 +101,13 @@ class GroundedResponse(StrictModel):
 
 
 def parse_extraction_json(raw_text: str) -> dict:
-    candidate = raw_text.strip()
+    """Parse a JSON object from a chat-model reply.
+
+    Qwen-family models may prepend a <think>...</think> reasoning block, wrap the
+    JSON in a markdown fence, or add a sentence around it. All of those are
+    tolerated; anything that does not contain a JSON object is rejected.
+    """
+    candidate = re.sub(r"<think>.*?</think>", "", raw_text, flags=re.S | re.I).strip()
     if candidate.startswith("```"):
         candidate = re.sub(r"^```(?:json)?\s*", "", candidate, flags=re.I)
         candidate = re.sub(r"\s*```$", "", candidate)
@@ -109,11 +115,35 @@ def parse_extraction_json(raw_text: str) -> dict:
     try:
         parsed = json.loads(candidate)
     except json.JSONDecodeError as error:
-        raise ValueError("The generation model returned malformed JSON.") from error
+        start = candidate.find("{")
+        if start < 0:
+            raise ValueError("The generation model returned malformed JSON.") from error
+        try:
+            parsed, _ = json.JSONDecoder().raw_decode(candidate[start:])
+        except json.JSONDecodeError as inner_error:
+            raise ValueError(
+                "The generation model returned malformed JSON."
+            ) from inner_error
 
     if not isinstance(parsed, dict):
         raise ValueError("The generation model response must be a JSON object.")
     return parsed
+
+
+def sanitize_extraction(parsed: dict) -> dict:
+    """Drop keys the schema does not define so a harmless extra field from the
+    model (for example "notes") does not discard an otherwise valid extraction."""
+    top_level = set(OrderExtractionResponse.model_fields)
+    item_fields = set(OrderItem.model_fields)
+    cleaned = {key: value for key, value in parsed.items() if key in top_level}
+    if isinstance(cleaned.get("items"), list):
+        cleaned["items"] = [
+            {key: value for key, value in item.items() if key in item_fields}
+            if isinstance(item, dict)
+            else item
+            for item in cleaned["items"]
+        ]
+    return cleaned
 
 
 def build_order_extraction_prompt(
@@ -146,7 +176,12 @@ def build_order_extraction_prompt(
         "Classify price questions as INQUIRE and availability questions as CHECK_STOCK. "
         "Set quantity, unit, brand, and packSize to null when not explicit or safely "
         "resolved from context. needsClarification is true only when an order is missing "
-        "essential product or quantity information. Preserve the customer's language.\n"
+        "essential product or quantity information; it must be false when every item "
+        "has a product name and a quantity. Always copy an explicit number stated next "
+        "to a product into quantity and the unit word into unit, and keep requestedName "
+        "to the product only (for 'I need 20 bags of basmati rice' use requestedName "
+        "'basmati rice', quantity 20, unit 'bag', without the quantity or unit words). "
+        "Preserve the customer's language.\n"
         f"Conversation context (oldest first): {json.dumps(conversation, ensure_ascii=False)}\n"
         f"Latest customer message: {json.dumps(text, ensure_ascii=False)}"
     )
@@ -225,7 +260,7 @@ def extract_order(request: OrderExtractionRequest) -> OrderExtractionResponse:
             max_completion_tokens=512,
         )
         parsed = parse_extraction_json(raw_text)
-        return OrderExtractionResponse.model_validate(parsed)
+        return OrderExtractionResponse.model_validate(sanitize_extraction(parsed))
     except (ValueError, json.JSONDecodeError) as error:
         raise HTTPException(
             status_code=502,

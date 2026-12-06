@@ -80,6 +80,34 @@ class OrderExtractionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "malformed JSON"):
             app_module.parse_extraction_json("not json")
 
+    def test_reasoning_block_and_surrounding_text_are_tolerated(self):
+        payload = '{"intent":"OTHER","language":"English","items":[],"needsClarification":false}'
+        for raw in (
+            "<think>The customer wants rice.\n{not json}</think>\n" + payload,
+            "Here is the JSON:\n" + payload + "\nHope that helps.",
+            "```json\n" + payload + "\n```",
+        ):
+            with self.subTest(raw=raw[:30]):
+                self.assertEqual(
+                    app_module.parse_extraction_json(raw)["intent"], "OTHER"
+                )
+
+    @patch("app.generate_text")
+    def test_extra_model_keys_do_not_discard_a_valid_extraction(self, generate):
+        generate.return_value = (
+            '<think>reasoning</think>{"intent":"PLACE_ORDER","language":"English",'
+            '"items":[{"requestedName":"basmati rice","quantity":20,"unit":"bags",'
+            '"note":"urgent"}],"needsClarification":false,"confidence":0.9}'
+        )
+
+        result = app_module.extract_order(
+            app_module.OrderExtractionRequest(text="I need 20 bags of basmati rice")
+        )
+
+        self.assertEqual(result.items[0].requestedName, "basmati rice")
+        self.assertEqual(result.items[0].quantity, 20)
+        self.assertEqual(result.items[0].unit, "bags")
+
     def test_invalid_output_shape_is_rejected(self):
         with self.assertRaises(ValidationError):
             app_module.OrderExtractionResponse.model_validate(

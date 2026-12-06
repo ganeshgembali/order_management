@@ -154,6 +154,89 @@ Open the frontend URL printed by Vite, normally
 backend. The backend health endpoint is `http://localhost:5000/health`; the
 AI service health endpoint is `http://127.0.0.1:8000/health`.
 
+## Windows CMD quick start
+
+The same steps as above, for `cmd.exe`. Run them from the repository root after
+filling in `backend\.env` and `ai-service\.env`.
+
+```bat
+copy backend\.env.example backend\.env
+copy ai-service\.env.example ai-service\.env
+
+cd backend
+npm ci
+npm run import:sample-catalogue
+cd ..
+
+cd frontend
+npm ci
+cd ..
+
+cd ai-service
+py -3.12 -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.txt
+cd ..
+```
+
+Then start each service in its own CMD window, starting with the AI service:
+
+```bat
+:: Window 1 - AI service
+cd ai-service
+.venv\Scripts\python.exe -m uvicorn app:app --reload --host 127.0.0.1 --port 8000
+
+:: Window 2 - backend
+cd backend
+npm start
+
+:: Window 3 - dashboard (http://localhost:5173)
+cd frontend
+npm run dev
+
+:: Window 4 - public tunnel for Twilio (copy the https address into
+:: TWILIO_WEBHOOK_PUBLIC_URL as <address>/webhooks/twilio/whatsapp, then restart the backend)
+ngrok http 5000
+```
+
+Generate `ADMIN_API_TOKEN` with:
+
+```bat
+node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+```
+
+### Required environment variables
+
+| File | Variable | Purpose |
+| --- | --- | --- |
+| `backend/.env` | `MONGODB_URI`, `ADMIN_API_TOKEN` | Database and dashboard access |
+| `backend/.env` | `AI_SERVICE_URL` | AI service address (`http://127.0.0.1:8000`) |
+| `backend/.env` | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_WHATSAPP_FROM`, `TWILIO_WEBHOOK_PUBLIC_URL` | Twilio WhatsApp |
+| `backend/.env` | `TWILIO_SANDBOX_TEST_MODE=1`, `TWILIO_SANDBOX_EXPECTED_FROM`, `TWILIO_SANDBOX_ALLOWED_TO` | Sandbox sending. List **every** test phone number, comma separated, or replies to unlisted numbers are blocked. |
+| `ai-service/.env` | `SIE_BASE_URL`, `SIE_API_KEY` | SIE endpoint and key |
+| `ai-service/.env` | `SIE_LLM_MODEL` | Qwen chat model name (extraction, reranking, grounded replies). No default. |
+| `ai-service/.env` | `SIE_EMBEDDING_MODEL` | `BAAI/bge-m3` (1024 dimensions) |
+| `backend/.env` (tests only) | `TEST_MONGO_URI`, `TEST_MONGO_EXPECTED_DATABASE`, `TEST_MONGO_ALLOWED_HOSTNAME`, `RUN_ISOLATED_WORKFLOW_TESTS` | Dedicated test database for `npm run test:workflow` |
+
+### Order workflow tests on a dedicated MongoDB
+
+`npm run test:workflow` runs the order workflow (extraction to approval, two
+customers, stock and credit, order numbers, dashboard API) with WhatsApp and
+AI calls replaced by test doubles. It only runs when
+`RUN_ISOLATED_WORKFLOW_TESTS=1` and the `TEST_MONGO_*` variables point to an
+empty database whose name contains `test`. It refuses any other database.
+
+```bat
+cd backend
+set RUN_ISOLATED_WORKFLOW_TESTS=1
+npm run test:workflow
+```
+
+Run it against a **real MongoDB** test database (for example a local `mongod`
+or a separate Atlas database). Do not set `TEST_MONGO_FERRETDB_COMPAT`; that
+flag exists only for a MongoDB-compatible emulator that lacks pipeline updates
+and is not evidence that production MongoDB operations work. The atomic
+order-number test is skipped under that flag.
+
 ## Add products before testing orders
 
 The application does not automatically populate a new database with a product

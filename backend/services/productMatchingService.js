@@ -1,4 +1,5 @@
 const Product = require("../models/Product");
+const { unitsMatch } = require("./unitService");
 const { embed, rerankProducts } = require("./aiServiceClient");
 const {
   normalizeText,
@@ -26,25 +27,6 @@ function cosineSimilarity(left, right) {
     return 0;
   }
   return dot / (Math.sqrt(leftMagnitude) * Math.sqrt(rightMagnitude));
-}
-
-function unitsMatch(requestedUnit, productUnit) {
-  if (!requestedUnit) {
-    return true;
-  }
-  if (!productUnit) {
-    return false;
-  }
-  function singular(unit) {
-    const value = normalizeText(unit);
-    if (value.endsWith("boxes")) return value.slice(0, -2);
-    if (value.endsWith("es")) return value.slice(0, -2);
-    if (value.endsWith("s")) return value.slice(0, -1);
-    return value;
-  }
-  const requested = singular(requestedUnit);
-  const actual = singular(productUnit);
-  return requested === actual;
 }
 
 function parsePackSize(value) {
