@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { BarChart } from "../components/Charts.jsx";
-import { EmptyState, ErrorState, Field, Spinner, formatMoney, useLoad } from "../components/ui.jsx";
+import { EmptyState, ErrorState, Field, Icon, Spinner, formatMoney, useLoad } from "../components/ui.jsx";
 
 const REPORTS = [
   { key: "sales-day", label: "Daily sales", path: "sales", params: { granularity: "day" }, dated: true, chart: true },
@@ -52,7 +52,7 @@ export default function Reports({ api, refreshKey }) {
 
   return (
     <>
-      <div className="toolbar">
+      <div className="toolbar filters">
         <Field label="Report">
           <select value={selected.key} onChange={(event) => setSelected(REPORTS.find((report) => report.key === event.target.value))}>
             {REPORTS.map((report) => <option key={report.key} value={report.key}>{report.label}</option>)}
@@ -65,7 +65,7 @@ export default function Reports({ api, refreshKey }) {
           </>
         )}
         <span className="spacer" />
-        <button className="btn" disabled={!data?.rows?.length} onClick={exportCsv}>Export CSV (Excel)</button>
+        <button className="btn" disabled={!data?.rows?.length} onClick={exportCsv}><Icon name="download" /> Export CSV (Excel)</button>
       </div>
       <section className="card">
         <div className="card-head">

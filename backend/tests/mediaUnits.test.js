@@ -72,3 +72,44 @@ test("AI client validates media and edit responses", async (t) => {
   respond({ understood: true, items: [{ sourceIndex: 0, requestedName: "Basmati", quantity: 25 }] });
   assert.equal((await ai.editOrder(items, "make it 25")).items[0].quantity, 25);
 });
+
+test("media download is rejected when fewer bytes arrive than Content-Length declares", async () => {
+  const { downloadTwilioMedia } = require("../services/twilioMediaService");
+  const url = "https://api.twilio.com/2010-04-01/Accounts/AC1/Messages/SM1/Media/ME1";
+  const respond = (body, headers) => async () =>
+    new Response(body, { status: 200, headers: { "content-type": "audio/ogg", ...headers } });
+  const options = (fetchImpl) => ({ expectedContentType: "audio/ogg", fetchImpl, accountSid: "AC1", authToken: "token" });
+
+  await assert.rejects(
+    downloadTwilioMedia(url, options(respond(Buffer.from("OggS-partial"), { "content-length": "5000" }))),
+    (error) => error.code === "MEDIA_DOWNLOAD_INCOMPLETE" && error.retryable === true && /12 of 5000 bytes/.test(error.message)
+  );
+  await assert.rejects(
+    downloadTwilioMedia(url, options(respond(Buffer.alloc(0), {}))),
+    (error) => error.code === "MEDIA_DOWNLOAD_INCOMPLETE"
+  );
+  const exact = await downloadTwilioMedia(url, options(respond(Buffer.from("OggS1234"), { "content-length": "8" })));
+  assert.equal(exact.fileSize, 8);
+  const noLength = await downloadTwilioMedia(url, options(respond(Buffer.from("OggS1234"), {})));
+  assert.equal(noLength.fileSize, 8);
+});
+
+test("structured AI service errors keep their code and retryable flag", async (t) => {
+  const original = global.fetch;
+  t.after(() => { global.fetch = original; });
+  const fail = (status, body) => { global.fetch = async () => ({ ok: false, status, json: async () => body }); };
+
+  fail(502, { detail: { code: "FFMPEG_UNAVAILABLE", retryable: false, message: "install ffmpeg" } });
+  await assert.rejects(ai.extractMediaText("audio", Buffer.from("OggS")), (error) =>
+    error.code === "FFMPEG_UNAVAILABLE" && error.retryable === false && error.status === 502);
+
+  fail(503, { detail: { code: "SIE_UNAVAILABLE", retryable: true } });
+  await assert.rejects(ai.extractMediaText("audio", Buffer.from("OggS")), (error) => error.retryable === true);
+
+  fail(502, { detail: "Media extraction failed at the model service." });
+  await assert.rejects(ai.extractMediaText("audio", Buffer.from("OggS")), (error) =>
+    error.code === "AI_HTTP_502" && error.retryable === true);
+
+  assert.match(customerMessageFor("INCOMPLETE_AUDIO"), /cut off/);
+  assert.match(customerMessageFor("CORRUPT_AUDIO"), /damaged/);
+});

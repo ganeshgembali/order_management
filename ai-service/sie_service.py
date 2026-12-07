@@ -130,8 +130,68 @@ def extract_item(model: str, item: dict, *, instruction: str | None = None,
     usage = log_usage(operation, model, result)
     if result.get("error"):
         code = result["error"].get("code") if isinstance(result["error"], dict) else None
-        raise RuntimeError(f"SIE extraction failed ({code or 'error'})")
+        raise SIEItemError(code)
     return result, usage
+
+
+# Per-item extract failures that mean "try again later" rather than "bad input".
+_RETRYABLE_ITEM_CODES = {"MODEL_LOADING", "RESOURCE_EXHAUSTED", "QUEUE_FULL", "LORA_LOADING", "TIMEOUT", "INTERNAL"}
+
+
+class SIEItemError(RuntimeError):
+    """SIE accepted the request but reported a per-item failure."""
+
+    def __init__(self, code: str | None):
+        super().__init__(f"SIE extraction failed ({code or 'error'})")
+        self.code = code or "ITEM_ERROR"
+
+
+def classify_sie_error(error: Exception) -> dict | None:
+    """Map an SIE SDK exception to {code, retryable, invalidInput, status}.
+
+    Returns None for exceptions that did not come from SIE. `invalidInput`
+    means SIE refused this particular input (for example an audio decode
+    failure); retrying the same file will not help.
+    """
+    from sie_sdk.client import errors as sie_errors
+
+    status = getattr(error, "status_code", None)
+
+    def result(code, retryable, invalid=False):
+        return {"code": code, "retryable": retryable, "invalidInput": invalid, "status": status}
+
+    if isinstance(error, SIEItemError):
+        retryable = str(error.code).upper() in _RETRYABLE_ITEM_CODES
+        return result(f"SIE_ITEM_{str(error.code).upper()}", retryable, not retryable)
+    if isinstance(error, sie_errors.RateLimitError):
+        return result("SIE_RATE_LIMITED", True)
+    if isinstance(error, sie_errors.InsufficientCreditsError):
+        return result("SIE_INSUFFICIENT_CREDITS", False)
+    if isinstance(error, sie_errors.SpendLimitError):
+        return result("SIE_SPEND_LIMIT", False)
+    if isinstance(error, sie_errors.AccountInactiveError):
+        return result("SIE_ACCOUNT_INACTIVE", False)
+    if isinstance(error, sie_errors.RelayUnavailableError):
+        return result("SIE_RELAY_UNAVAILABLE", True)
+    if isinstance(error, sie_errors.InputTooLongError):
+        return result("SIE_INPUT_TOO_LONG", False, True)
+    if isinstance(error, sie_errors.RequestError):
+        if status in (401, 403):
+            return result("SIE_AUTH_FAILED", False)
+        if status == 404:
+            return result("SIE_MODEL_NOT_FOUND", False)
+        if status in (408, 409, 425, 429):
+            return result("SIE_RETRY_LATER", True)
+        # 400/413/415/422 and contract errors: SIE could not use this input,
+        # e.g. "audio decode failed: unexpected end of file".
+        return result("SIE_INVALID_INPUT", False, True)
+    if isinstance(error, (sie_errors.ServerError, sie_errors.ProvisioningError,
+                          sie_errors.ModelLoadingError, sie_errors.LoraLoadingError,
+                          sie_errors.SIEConnectionError)):
+        return result("SIE_UNAVAILABLE", True)
+    if isinstance(error, sie_errors.SIEError):
+        return result("SIE_ERROR", True)
+    return None
 
 
 _model_capabilities: dict[str, list[str]] = {}

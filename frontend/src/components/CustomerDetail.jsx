@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { AdjustmentModal, CreditProfileModal, PaymentModal, ReasonModal } from "./CreditModals.jsx";
 import {
-  EmptyState, ErrorState, Modal, Spinner, StatusBadge, formatDate, formatDateTime, formatMoney, useLoad, useToast,
+  EmptyState, ErrorState, Icon, Modal, Spinner, StatusBadge, Tabs, formatDate, formatDateTime, formatMoney, useLoad, useToast,
 } from "./ui.jsx";
 
 const TYPE_LABEL = {
@@ -66,7 +66,12 @@ export default function CustomerDetail({ api, customerId, onClose, onChanged }) 
   const withCredit = customer && { ...customer, credit: summary };
 
   return (
-    <Modal title={customer ? customer.name || customer.whatsappPhone : "Customer"} onClose={onClose} wide>
+    <Modal
+      title={customer ? customer.name || customer.whatsappPhone : "Customer"}
+      subtitle={customer ? `${customer.whatsappPhone} · customer since ${formatDate(customer.createdAt)}` : undefined}
+      onClose={onClose}
+      variant="sheet"
+    >
       {ledger.loading && !ledger.data && <Spinner />}
       {ledger.error && <ErrorState message={ledger.error} onRetry={ledger.reload} />}
       {customer && (
@@ -76,15 +81,17 @@ export default function CustomerDetail({ api, customerId, onClose, onChanged }) 
             <StatusBadge status={customer.registrationStatus} />
             <StatusBadge status={customer.accountStatus || "ACTIVE"} />
             <span className="spacer" />
-            <button className="btn btn-primary" disabled={summary.outstandingAmount <= 0} onClick={() => setDialog("payment")}>Record payment</button>
+            <button className="btn btn-primary" disabled={summary.outstandingAmount <= 0} onClick={() => setDialog("payment")}><Icon name="plus" /> Record payment</button>
             <button className="btn" onClick={() => setDialog("profile")}>Credit profile</button>
             <button className="btn" onClick={() => setDialog("adjust")}>Adjust balance</button>
           </div>
-          <div className="tabs">
-            {[["overview", "Credit overview"], ["ledger", "Ledger"], ["orders", "Orders"], ["chat", "Conversation"]].map(([key, text]) => (
-              <button key={key} className={tab === key ? "active" : ""} onClick={() => setTab(key)}>{text}</button>
-            ))}
-          </div>
+          <Tabs
+            label="Customer sections"
+            value={tab}
+            onChange={setTab}
+            tabs={[["overview", "Credit overview"], ["ledger", "Ledger", ledger.data.entries.length], ["orders", "Orders"], ["chat", "Conversation"]]}
+          />
+          <div className="tab-panel" key={tab}>
 
           {tab === "overview" && (
             <>
@@ -161,6 +168,7 @@ export default function CustomerDetail({ api, customerId, onClose, onChanged }) 
               </div>
             )
           )}
+          </div>
         </>
       )}
 

@@ -74,6 +74,9 @@ const CUSTOMER_MESSAGES = {
   INVALID_IMAGE: "I couldn't open this image. Please send it again or type your order.",
   UNREADABLE_IMAGE: "I couldn't read the photo clearly. Please send a sharper photo in good light, or type your order.",
   NO_SPEECH: "I couldn't hear an order in the voice note. Please try again in a quieter place, or type your order.",
+  INCOMPLETE_AUDIO: "Your voice note seems to have been cut off. Please record it again, or type your order.",
+  CORRUPT_AUDIO: "I couldn't play your voice note; the file seems damaged. Please record it again, or type your order.",
+  AUDIO_TOO_LONG: "Your voice note is too long. Please send a shorter one, or type your order.",
   EMPTY_TEXT: "I couldn't find any order details in the file. Please type your order or send a clearer copy.",
   FAILED: "Sorry, I couldn't process your file right now. Please type your order or try again later.",
 };
@@ -398,7 +401,10 @@ async function runOnce(overrides = {}) {
     );
     job.lastErrorCode = code;
     job.lastError = error instanceof Error ? error.message.slice(0, 200) : "Unknown error";
-    if (job.attempts >= job.maxAttempts) {
+    // Permanent failures (for example FFmpeg missing, a rejected API key or
+    // no credits) fail now instead of repeating the same request.
+    const permanent = Boolean(error && error.retryable === false);
+    if (permanent || job.attempts >= job.maxAttempts) {
       try {
         await notifyCustomerOnce(job, CUSTOMER_MESSAGES.FAILED, {
           sendTwilio: overrides.sendTwilio || sendTwilioWhatsAppText,
@@ -406,7 +412,11 @@ async function runOnce(overrides = {}) {
       } catch (_notifyError) {
         // The admin sees the FAILED job; do not loop on notification errors.
       }
-      await finish(job, "FAILED", `Failed after ${job.attempts} attempts (${code})`);
+      await finish(
+        job,
+        "FAILED",
+        permanent ? `Not retryable (${code})` : `Failed after ${job.attempts} attempts (${code})`
+      );
     } else {
       const delay = retryBaseMs * 2 ** (job.attempts - 1);
       job.nextAttemptAt = new Date(Date.now() + delay);

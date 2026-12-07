@@ -1,4 +1,9 @@
-const API_BASE = import.meta.env.VITE_API_BASE_URL || "http://localhost:5000";
+// Local development falls back to the backend on port 5000. A production
+// build (for example on Vercel) must set VITE_API_BASE_URL at build time;
+// it is never silently pointed at localhost.
+const CONFIGURED_BASE = String(import.meta.env.VITE_API_BASE_URL || "").trim().replace(/\/+$/, "");
+export const API_BASE = CONFIGURED_BASE || (import.meta.env.DEV ? "http://localhost:5000" : "");
+export const API_CONFIGURED = Boolean(API_BASE);
 export const TOKEN_KEY = "adminApiToken";
 
 export class ApiError extends Error {
@@ -11,11 +16,18 @@ export class ApiError extends Error {
 
 // The token is only ever sent in the Authorization header; it is never logged.
 export async function request(path, { token, method = "GET", body, raw = false } = {}) {
+  if (!API_BASE) {
+    throw new ApiError(
+      "The backend address is not configured. Set VITE_API_BASE_URL in the hosting environment and rebuild."
+    );
+  }
   let response;
   try {
     response = await fetch(`${API_BASE}${path}`, {
       method,
       headers: {
+        // Skips ngrok's browser warning page when the backend is behind a free tunnel.
+        "ngrok-skip-browser-warning": "true",
         ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
         ...(token ? { Authorization: `Bearer ${token}` } : {}),
       },

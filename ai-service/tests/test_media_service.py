@@ -47,11 +47,33 @@ def wav_bytes(seconds: float, rate: int = 16000) -> bytes:
     return buffer.getvalue()
 
 
-def ogg_opus(seconds: float) -> bytes:
-    head = b"OpusHead" + bytes([1, 1]) + struct.pack("<H", 312) + struct.pack("<I", 48000) + b"\x00\x00\x00"
-    first = b"OggS" + b"\x00\x02" + struct.pack("<q", 0) + b"\x00" * 13 + head
-    last = b"OggS" + b"\x00\x04" + struct.pack("<q", int(seconds * 48000) + 312) + b"\x00" * 13 + b"audio"
-    return first + b"\x00" * 64 + last
+def ogg_page(flags: int, granule: int, sequence: int, body: bytes) -> bytes:
+    """One structurally valid Ogg page with a correct CRC."""
+    segments = [255] * (len(body) // 255) + [len(body) % 255]
+    header = (
+        b"OggS" + bytes([0, flags]) + struct.pack("<q", granule) + struct.pack("<I", 1)
+        + struct.pack("<I", sequence) + b"\x00\x00\x00\x00" + bytes([len(segments)]) + bytes(segments)
+    )
+    page = bytearray(header + body)
+    page[22:26] = struct.pack("<I", media_service.ogg_crc(bytes(page)))
+    return bytes(page)
+
+
+def ogg_opus(seconds: float, pre_skip: int = 312) -> bytes:
+    """A small Ogg/Opus file: OpusHead, OpusTags and one final audio page.
+    The audio packet is not real Opus; FFmpeg is mocked where it matters."""
+    head = b"OpusHead" + bytes([1, 1]) + struct.pack("<H", pre_skip) + struct.pack("<I", 48000) + b"\x00\x00\x00"
+    tags = b"OpusTags" + struct.pack("<I", 4) + b"test" + struct.pack("<I", 0)
+    return (
+        ogg_page(0x02, 0, 0, head)
+        + ogg_page(0x00, 0, 1, tags)
+        + ogg_page(0x04, int(seconds * 48000) + pre_skip, 2, b"\xfc" + b"\x00" * 40)
+    )
+
+
+def fake_normalize(seconds: float = 4.2):
+    """Stand-in for FFmpeg: returns a valid 16 kHz mono PCM WAV."""
+    return patch("media_service.normalize_audio", return_value=wav_bytes(seconds))
 
 
 def text_pdf(pages: list[str]) -> bytes:
@@ -169,32 +191,39 @@ class AudioTests(unittest.TestCase):
     def stt(self, text, language):
         return ({"data": {"text": text, "language": language, "duration_ms": 4200}}, {"operation": "stt", "request_id": "req-a"})
 
+    @patch("media_service.ffmpeg_binary", return_value="/usr/bin/ffmpeg")
     @patch("sie_service.extract_item")
-    def test_clear_english_voice_note(self, extract):
+    def test_clear_english_voice_note(self, extract, _ffmpeg):
         extract.return_value = self.stt("Send me twenty bags of basmati rice and five tins of sunflower oil.", "en")
-        result = media_service.process("audio", ogg_opus(4.2))
+        with fake_normalize():
+            result = media_service.process("audio", ogg_opus(4.2))
         self.assertEqual(result.language, "en")
         self.assertIn("twenty bags", result.text)
         item = extract.call_args.args[1]
-        self.assertEqual(item["audio"]["format"], "ogg")
+        # WhatsApp OGG/Opus is converted to WAV before Whisper sees it.
+        self.assertEqual(item["audio"]["format"], "wav")
+        self.assertIn("converted_from_ogg", result.warnings)
         self.assertEqual(result.quality["durationSeconds"], 4.2)
 
+    @patch("media_service.ffmpeg_binary", return_value=None)
     @patch("sie_service.extract_item")
-    def test_hindi_and_telugu_transcripts_keep_detected_language(self, extract):
+    def test_hindi_and_telugu_transcripts_keep_detected_language(self, extract, _ffmpeg):
         for text, language in [("बीस बोरी बासमती चावल भेजो", "hi"), ("ఇరవై బస్తాల బాస్మతి బియ్యం పంపండి", "te")]:
             extract.return_value = self.stt(text, language)
             result = media_service.process("audio", wav_bytes(2))
             self.assertEqual(result.language, language)
             self.assertEqual(result.text, text)
 
+    @patch("media_service.ffmpeg_binary", return_value=None)
     @patch("sie_service.extract_item")
-    def test_noise_only_audio_is_flagged_no_speech(self, extract):
+    def test_noise_only_audio_is_flagged_no_speech(self, extract, _ffmpeg):
         extract.return_value = self.stt("", None)
         result = media_service.process("audio", wav_bytes(2))
         self.assertIn("no_speech", result.warnings)
 
     @patch("sie_service.extract_item")
     def test_long_unsupported_and_amr_audio_are_rejected_before_any_model_call(self, extract):
+        # 600 s of OGG is rejected from its granule position before any conversion.
         with self.assertRaises(media_service.MediaError) as raised:
             media_service.process("audio", ogg_opus(600))
         self.assertEqual(raised.exception.code, "AUDIO_TOO_LONG")

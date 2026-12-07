@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { ReasonModal } from "../components/CreditModals.jsx";
 import {
-  EmptyState, ErrorState, Field, Modal, Spinner, StatusBadge, formatDate, formatDateTime, formatMoney, useLoad, useToast,
+  EmptyState, ErrorState, Field, Icon, Modal, Spinner, StatusBadge, formatDate, formatDateTime, formatMoney, useLoad, useToast,
 } from "../components/ui.jsx";
 
 const STATUSES = ["PENDING_APPROVAL", "ON_HOLD", "NEEDS_CLARIFICATION", "APPROVED", "REJECTED", "CANCELLED"];
@@ -116,12 +116,13 @@ function OrderDetail({ api, order, onClose, onApprove, onReject }) {
   return (
     <Modal
       title={`Order ${order.orderNumber}`}
+      subtitle={`${order.customerId?.name || "Customer"} · placed ${formatDateTime(order.createdAt)}`}
       onClose={onClose}
-      wide
+      variant="sheet"
       footer={
         <>
           {order.status === "APPROVED" && (
-            <button className="btn" onClick={downloadInvoice} disabled={downloading}>{downloading ? "Preparing..." : "Download invoice"}</button>
+            <button className="btn" onClick={downloadInvoice} disabled={downloading}><Icon name="download" /> {downloading ? "Preparing..." : "Download invoice"}</button>
           )}
           {canReject(order) && <button className="btn btn-danger" onClick={onReject}>Reject</button>}
           {canApprove(order) && <button className="btn btn-primary" onClick={onApprove}>Approve</button>}
@@ -206,20 +207,29 @@ export default function Orders({ api, refreshKey, onChanged, openCustomer }) {
 
   return (
     <>
-      <div className="toolbar">
-        <input type="search" placeholder="Search order, customer, phone or product" value={search} onChange={(event) => setSearch(event.target.value)} aria-label="Search orders" />
-        <select value={status} onChange={(event) => setStatus(event.target.value)} aria-label="Filter by status">
-          <option value="">All statuses</option>
-          {STATUSES.map((value) => <option key={value} value={value}>{value.replace(/_/g, " ").toLowerCase()}</option>)}
-        </select>
-        <select value={payment} onChange={(event) => setPayment(event.target.value)} aria-label="Filter by payment">
-          <option value="">All payments</option>
-          <option value="UNPAID">Unpaid</option>
-          <option value="PARTIAL">Partially paid</option>
-          <option value="PAID">Paid</option>
-        </select>
-      </div>
       <section className="card">
+        <div className="card-head">
+          <div className="segmented" role="group" aria-label="Filter by status">
+            {[["", "All"], ...STATUSES.map((value) => [value, value.replace(/_/g, " ").toLowerCase()])].map(([value, text]) => (
+              <button key={value || "all"} className={status === value ? "active" : ""} aria-pressed={status === value} onClick={() => setStatus(value)} style={{ textTransform: "capitalize" }}>
+                {text}
+                <span className="tab-count">{value ? (data || []).filter((order) => order.status === value).length : (data || []).length}</span>
+              </button>
+            ))}
+          </div>
+          <div className="toolbar">
+            <div className="search">
+              <Icon name="search" />
+              <input type="search" placeholder="Search order, customer, phone or product" value={search} onChange={(event) => setSearch(event.target.value)} aria-label="Search orders" />
+            </div>
+            <select value={payment} onChange={(event) => setPayment(event.target.value)} aria-label="Filter by payment">
+              <option value="">All payments</option>
+              <option value="UNPAID">Unpaid</option>
+              <option value="PARTIAL">Partially paid</option>
+              <option value="PAID">Paid</option>
+            </select>
+          </div>
+        </div>
         {loading && !data ? <Spinner /> : error ? <ErrorState message={error} onRetry={reload} /> :
           orders.length === 0 ? <EmptyState title={data?.length ? "No orders match the filters" : "No orders yet"}>{data?.length ? "Try clearing the search or filters." : "Orders placed on WhatsApp appear here."}</EmptyState> : (
             <div className="table-wrap">
@@ -228,7 +238,7 @@ export default function Orders({ api, refreshKey, onChanged, openCustomer }) {
                 <tbody>
                   {orders.map((order) => (
                     <tr key={order._id}>
-                      <td><button className="link" onClick={() => setSelected(order)}>{order.orderNumber}</button></td>
+                      <td><button className="link nowrap" onClick={() => setSelected(order)}>{order.orderNumber}</button></td>
                       <td>
                         {order.customerId ? <button className="link" onClick={() => openCustomer(order.customerId._id)}>{order.customerId.name || order.customerId.whatsappPhone}</button> : "-"}
                         <div className="muted small">{order.customerId?.whatsappPhone}</div>

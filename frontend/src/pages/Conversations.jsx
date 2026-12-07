@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { MediaDetails } from "../components/MediaViewer.jsx";
-import { EmptyState, ErrorState, Spinner, StatusBadge, formatDateTime, formatMoney, useLoad, useToast } from "../components/ui.jsx";
+import { EmptyState, ErrorState, Icon, Spinner, StatusBadge, formatDateTime, formatMoney, useLoad, useToast } from "../components/ui.jsx";
 
 const SOURCE_LABEL = { image_ocr: "Photo", image_vision: "Photo", voice_transcript: "Voice note", pdf_text: "PDF" };
 const TYPE_LABEL = { image: "Photo", audio: "Voice note", document: "PDF", other: "Attachment" };
@@ -26,9 +26,10 @@ function Bubble({ api, message, onRetry }) {
 function Thread({ api, entry, refreshKey, openCustomer }) {
   const id = entry.customer._id;
   const { data, loading, error, reload } = useLoad(() => api(`/api/admin/customers/${id}/messages?limit=300`), [id, refreshKey]);
-  const end = useRef(null);
+  const body = useRef(null);
   const notify = useToast();
-  useEffect(() => { end.current?.scrollIntoView({ block: "end" }); }, [data]);
+  // Scroll only the message pane, never the surrounding page.
+  useEffect(() => { if (body.current) body.current.scrollTop = body.current.scrollHeight; }, [data]);
 
   async function retry(job) {
     try {
@@ -52,10 +53,9 @@ function Thread({ api, entry, refreshKey, openCustomer }) {
           <button className="btn btn-sm" onClick={reload}>Refresh</button>
         </div>
       </div>
-      <div className="chat-body">
+      <div className="chat-body" ref={body}>
         {loading && !data ? <Spinner /> : error ? <ErrorState message={error} onRetry={reload} /> :
           data.map((message) => <Bubble key={message._id} api={api} message={message} onRetry={retry} />)}
-        <div ref={end} />
       </div>
     </div>
   );
@@ -123,8 +123,11 @@ export default function Conversations({ api, refreshKey, openCustomer }) {
   return (
     <section className="card chat">
       <div className="chat-list">
-        <div style={{ padding: 10 }} className="toolbar">
-          <input style={{ minWidth: 0, width: "100%" }} type="search" placeholder="Search customers" value={search} onChange={(event) => setSearch(event.target.value)} aria-label="Search conversations" />
+        <div style={{ padding: 10, borderBottom: "1px solid var(--border)" }}>
+          <div className="search" style={{ maxWidth: "none" }}>
+            <Icon name="search" />
+            <input type="search" placeholder="Search customers" value={search} onChange={(event) => setSearch(event.target.value)} aria-label="Search conversations" />
+          </div>
         </div>
         {rows.map((entry) => (
           <button key={entry.customer._id} className={selected?.customer._id === entry.customer._id ? "active" : ""} onClick={() => setSelectedId(entry.customer._id)}>

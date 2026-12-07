@@ -397,6 +397,59 @@ describe("isolated multimodal order workflow", { skip: !enabled }, () => {
       assert.equal((await MediaJob.findOne({})).status, "NEEDS_REVIEW");
     });
 
+    test("a truncated or corrupt voice note gets a clear reply and is not retried", async () => {
+      for (const [seed, code, pattern] of [["cut", "INCOMPLETE_AUDIO", /cut off/], ["bad", "CORRUPT_AUDIO", /seems damaged/]]) {
+        sent = [];
+        await MediaJob.deleteMany({});
+        mediaResults.set(OGG(seed).toString("latin1"), { ok: false, kind: "audio", errorCode: code, errorMessage: "x" });
+        await receive(ALICE, { type: "audio/ogg", buffer: OGG(seed) });
+        await drain();
+        const job = await MediaJob.findOne({});
+        assert.equal(job.status, "NEEDS_REVIEW", code);
+        assert.equal(job.attempts, 1);
+        assert.equal(job.attachments[0].errorCode, code);
+        assert.match(lastTo(ALICE).body, pattern);
+      }
+      assert.equal(await Order.countDocuments({}), 0);
+    });
+
+    test("a permanent AI service failure fails the job at once with one customer notice", async () => {
+      const permanent = Object.assign(new Error("AI service returned HTTP 502 (FFMPEG_UNAVAILABLE)."), {
+        code: "FFMPEG_UNAVAILABLE",
+        retryable: false,
+      });
+      mediaResults.set(OGG("noffmpeg").toString("latin1"), permanent);
+      await receive(ALICE, { type: "audio/ogg", buffer: OGG("noffmpeg") });
+      await drain();
+      const job = await MediaJob.findOne({});
+      assert.equal(job.status, "FAILED");
+      assert.equal(job.attempts, 1);
+      assert.equal(job.lastErrorCode, "FFMPEG_UNAVAILABLE");
+      assert.equal(sent.filter((entry) => /couldn't process your file/.test(entry.body)).length, 1);
+    });
+
+    test("an incomplete download is retried and succeeds on the next attempt", async () => {
+      mediaResults.set(OGG("retry").toString("latin1"), ok("Send me twenty bags of basmati rice and five tins of sunflower oil.", { method: "stt", language: "en" }));
+      const { result } = await receive(ALICE, { type: "audio/ogg", buffer: OGG("retry") });
+      assert.equal(result.queued, true);
+      const url = [...files.keys()].pop();
+      const full = files.get(url);
+      files.set(url, Object.assign(new Error("Twilio media download was incomplete (10 of 900 bytes)."), {
+        code: "MEDIA_DOWNLOAD_INCOMPLETE",
+        retryable: true,
+      }));
+      await media.runOnce(workerDeps());
+      let job = await MediaJob.findOne({});
+      assert.equal(job.status, "QUEUED");
+      assert.equal(job.lastErrorCode, "MEDIA_DOWNLOAD_INCOMPLETE");
+      files.set(url, full);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      await media.runOnce(workerDeps());
+      job = await MediaJob.findOne({});
+      assert.equal(job.status, "COMPLETED");
+      assert.match(lastTo(ALICE).body, /From your voice note/);
+    });
+
     test("unsupported audio format is explained to the customer", async () => {
       const amr = Buffer.from("#!AMR\nxxxx");
       mediaResults.set(amr.toString("latin1"), { ok: false, kind: "audio", errorCode: "UNSUPPORTED_AUDIO", errorMessage: "not supported" });

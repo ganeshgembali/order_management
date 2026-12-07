@@ -63,7 +63,18 @@ async function postJson(path, body, options = {}) {
   }
 
   if (!response.ok) {
-    throw new Error(`AI service returned HTTP ${response.status}.`);
+    // The AI service returns {"detail": {"code", "retryable", "message"}} for
+    // model and conversion failures; keep those so callers can decide
+    // whether a retry can help. Plain string details stay retryable.
+    const detail = payload && typeof payload.detail === "object" && payload.detail ? payload.detail : null;
+    const code = detail && typeof detail.code === "string" ? detail.code : null;
+    const error = new Error(
+      `AI service returned HTTP ${response.status}${code ? ` (${code})` : ""}.`
+    );
+    error.status = response.status;
+    error.code = code || `AI_HTTP_${response.status}`;
+    error.retryable = detail && typeof detail.retryable === "boolean" ? detail.retryable : true;
+    throw error;
   }
   return payload;
 }

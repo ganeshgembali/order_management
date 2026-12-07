@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { MediaDetails } from "../components/MediaViewer.jsx";
-import { EmptyState, ErrorState, Field, Spinner, StatusBadge, formatDateTime, useLoad, useToast } from "../components/ui.jsx";
+import { EmptyState, ErrorState, Field, Spinner, StatusBadge, Tabs, formatDateTime, useLoad, useToast } from "../components/ui.jsx";
 
 function BusinessSettings({ api }) {
   const { data, loading, error, reload } = useLoad(() => api("/api/admin/settings"), []);
@@ -171,13 +171,24 @@ function AuditTrail({ api }) {
   );
 }
 
+const SECTIONS = [
+  ["business", "Business profile"],
+  ["system", "AI models & processing"],
+  ["queue", "Media queue"],
+  ["audit", "Audit history"],
+];
+
 export default function Settings({ api }) {
+  const [section, setSection] = useState("business");
   return (
     <>
-      <BusinessSettings api={api} />
-      <SystemStatus api={api} />
-      <MediaQueue api={api} />
-      <AuditTrail api={api} />
+      <Tabs label="Settings sections" tabs={SECTIONS} value={section} onChange={setSection} />
+      <div className="tab-panel" key={section}>
+        {section === "business" && <BusinessSettings api={api} />}
+        {section === "system" && <SystemStatus api={api} />}
+        {section === "queue" && <MediaQueue api={api} />}
+        {section === "audit" && <AuditTrail api={api} />}
+      </div>
     </>
   );
 }

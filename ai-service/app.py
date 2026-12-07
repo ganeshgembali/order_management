@@ -8,7 +8,12 @@ from typing import AsyncIterator, Literal
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
+import logging
+
 import media_service
+import sie_service
+from fastapi import Request
+from fastapi.responses import JSONResponse
 from sie_service import close_sie_client, configured_models, embed_text, generate_text
 
 
@@ -320,6 +325,22 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="Order Management AI Service", lifespan=lifespan)
+logger = logging.getLogger("ai_service")
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception(_request: Request, error: Exception) -> JSONResponse:
+    """Any unexpected failure becomes a JSON error instead of a plain-text 500."""
+    classified = sie_service.classify_sie_error(error)
+    logger.error("Unhandled AI service error: %s", type(error).__name__)
+    return JSONResponse(
+        status_code=500,
+        content={"detail": {
+            "code": classified["code"] if classified else "INTERNAL_ERROR",
+            "retryable": classified["retryable"] if classified else True,
+            "message": "The AI service hit an unexpected error.",
+        }},
+    )
 
 
 @app.get("/health")
@@ -361,7 +382,28 @@ def extract_order(request: OrderExtractionRequest) -> OrderExtractionResponse:
 
 @app.get("/config")
 async def config():
-    return {"models": configured_models(), "limits": media_service.limits()}
+    return {
+        "models": configured_models(),
+        "limits": media_service.limits(),
+        "ffmpegAvailable": bool(media_service.ffmpeg_binary()),
+    }
+
+
+INVALID_MEDIA_CODE = {"audio": "CORRUPT_AUDIO", "image": "INVALID_IMAGE", "pdf": "MALFORMED_PDF"}
+INVALID_MEDIA_MESSAGE = {
+    "audio": media_service.CORRUPT_AUDIO_MESSAGE,
+    "image": "The image could not be opened.",
+    "pdf": "The PDF could not be opened.",
+}
+
+
+def media_failure(kind: str, code: str, message: str) -> dict:
+    return {"ok": False, "kind": kind, "errorCode": code, "errorMessage": message}
+
+
+def service_failure(status: int, code: str, retryable: bool, message: str):
+    # Structured JSON so the backend can tell transient failures from permanent ones.
+    raise HTTPException(status_code=status, detail={"code": code, "retryable": retryable, "message": message})
 
 
 @app.post("/media/extract")
@@ -374,9 +416,20 @@ def media_extract(request: MediaExtractionRequest):
         return {"ok": True, **media_service.process(request.kind, data).as_dict()}
     except media_service.MediaError as error:
         # Problems the customer can fix; returned as data so the backend does not retry.
-        return {"ok": False, "kind": request.kind, "errorCode": error.code, "errorMessage": error.message}
-    except RuntimeError as error:
-        raise HTTPException(status_code=502, detail="Media extraction failed at the model service.") from error
+        return media_failure(request.kind, error.code, error.message)
+    except media_service.ServiceError as error:
+        service_failure(503 if error.retryable else 502, error.code, error.retryable, error.message)
+    except Exception as error:  # noqa: BLE001 - classified below, never a plain-text 500
+        classified = sie_service.classify_sie_error(error)
+        if classified and classified["invalidInput"]:
+            logger.info("SIE rejected %s input (%s)", request.kind, classified["code"])
+            return media_failure(request.kind, INVALID_MEDIA_CODE[request.kind], INVALID_MEDIA_MESSAGE[request.kind])
+        if classified:
+            logger.warning("SIE %s request failed (%s)", request.kind, classified["code"])
+            service_failure(503 if classified["retryable"] else 502, classified["code"], classified["retryable"],
+                            "The model service could not process this file right now.")
+        logger.exception("Media extraction failed")
+        service_failure(502, "MEDIA_EXTRACTION_FAILED", True, "Media extraction failed at the model service.")
 
 
 @app.post("/edit-order", response_model=EditOrderResponse)

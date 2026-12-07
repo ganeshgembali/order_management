@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { EmptyState, ErrorState, Field, Modal, Spinner, StatusBadge, formatMoney, useLoad, useToast } from "../components/ui.jsx";
+import { EmptyState, ErrorState, Field, Icon, Modal, Spinner, StatusBadge, formatMoney, useLoad, useToast } from "../components/ui.jsx";
 
 const EMPTY = { name: "", productCode: "", brand: "", category: "", unit: "", packSize: "", price: "", stock: "", reorderLevel: "0", aliases: "", isActive: true };
 
@@ -113,8 +113,8 @@ export default function Products({ api, refreshKey, onChanged }) {
 
   return (
     <>
-      <div className="toolbar">
-        <input type="search" placeholder="Search name, code, brand or category" value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} aria-label="Search products" />
+      <div className="toolbar filters">
+        <div className="search"><Icon name="search" /><input type="search" placeholder="Search name, code, brand or category" value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} aria-label="Search products" /></div>
         <select value={category} onChange={(event) => { setCategory(event.target.value); setPage(1); }} aria-label="Filter by category">
           <option value="">All categories</option>
           {categories.map((value) => <option key={value} value={value}>{value}</option>)}
@@ -125,7 +125,7 @@ export default function Products({ api, refreshKey, onChanged }) {
           <option value="inactive">Inactive</option>
         </select>
         <span className="spacer" />
-        <button className="btn btn-primary" onClick={() => setEditing({})}>Add product</button>
+        <button className="btn btn-primary" onClick={() => setEditing({})}><Icon name="plus" /> Add product</button>
       </div>
       <section className="card">
         {loading && !data ? <Spinner /> : error ? <ErrorState message={error} onRetry={reload} /> :

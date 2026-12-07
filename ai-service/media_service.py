@@ -75,6 +75,18 @@ class MediaError(Exception):
         self.message = message
 
 
+class ServiceError(Exception):
+    """A processing problem that is not the customer's file: missing FFmpeg,
+    a conversion timeout, or a model-service failure. `retryable` tells the
+    backend whether trying the same file again can help."""
+
+    def __init__(self, code: str, message: str, retryable: bool):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.retryable = retryable
+
+
 @dataclass
 class MediaResult:
     kind: str
@@ -234,59 +246,199 @@ def process_image(data: bytes) -> MediaResult:
 
 # ------------------------------------------------------------------ audio
 
+def _ogg_crc_table() -> list[int]:
+    table = []
+    for index in range(256):
+        crc = index << 24
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x04C11DB7) if crc & 0x80000000 else (crc << 1)
+        table.append(crc & 0xFFFFFFFF)
+    return table
+
+
+_OGG_CRC_TABLE = _ogg_crc_table()
+
+
+def ogg_crc(data: bytes) -> int:
+    """CRC-32 as defined by the Ogg format (polynomial 0x04C11DB7, no reflection)."""
+    crc = 0
+    table = _OGG_CRC_TABLE
+    for byte in data:
+        crc = ((crc << 8) & 0xFFFFFFFF) ^ table[((crc >> 24) & 0xFF) ^ byte]
+    return crc
+
+
+INCOMPLETE_AUDIO_MESSAGE = "The voice note is incomplete or was cut off. Please record it again."
+CORRUPT_AUDIO_MESSAGE = "The voice note is damaged and could not be played. Please record it again."
+
+
+def validate_ogg(data: bytes) -> dict:
+    """Walk every Ogg page and check its structure and CRC.
+
+    Raises MediaError INCOMPLETE_AUDIO when the file stops mid-page (the
+    usual cause of 'unexpected end of file' decoder errors) and CORRUPT_AUDIO
+    when a page is malformed. Returns codec, page count, end-of-stream flag
+    and the duration from the last granule position.
+    """
+    position = 0
+    pages = 0
+    codec = None
+    pre_skip = 0
+    vorbis_rate = None
+    last_granule = -1
+    last_flags = 0
+    length = len(data)
+    while position < length:
+        if data[position:position + 4] != b"OggS":
+            if length - position < 4 and b"OggS".startswith(data[position:]):
+                raise MediaError("INCOMPLETE_AUDIO", INCOMPLETE_AUDIO_MESSAGE)
+            raise MediaError("CORRUPT_AUDIO", CORRUPT_AUDIO_MESSAGE)
+        if position + 27 > length:
+            raise MediaError("INCOMPLETE_AUDIO", INCOMPLETE_AUDIO_MESSAGE)
+        if data[position + 4] != 0:
+            raise MediaError("CORRUPT_AUDIO", CORRUPT_AUDIO_MESSAGE)
+        flags = data[position + 5]
+        granule = struct.unpack_from("<q", data, position + 6)[0]
+        expected_crc = struct.unpack_from("<I", data, position + 22)[0]
+        segments = data[position + 26]
+        table_end = position + 27 + segments
+        if table_end > length:
+            raise MediaError("INCOMPLETE_AUDIO", INCOMPLETE_AUDIO_MESSAGE)
+        page_end = table_end + sum(data[position + 27:table_end])
+        if page_end > length:
+            raise MediaError("INCOMPLETE_AUDIO", INCOMPLETE_AUDIO_MESSAGE)
+        page = bytearray(data[position:page_end])
+        page[22:26] = b"\x00\x00\x00\x00"
+        if ogg_crc(page) != expected_crc:
+            raise MediaError("CORRUPT_AUDIO", CORRUPT_AUDIO_MESSAGE)
+        body = data[table_end:page_end]
+        if pages == 0:
+            if not flags & 0x02:
+                raise MediaError("CORRUPT_AUDIO", CORRUPT_AUDIO_MESSAGE)
+            if body.startswith(b"OpusHead") and len(body) >= 19:
+                codec = "opus"
+                pre_skip = struct.unpack_from("<H", body, 10)[0]
+            elif body.startswith(b"\x01vorbis") and len(body) >= 16:
+                codec = "vorbis"
+                vorbis_rate = struct.unpack_from("<I", body, 12)[0] or None
+            else:
+                codec = "other"
+        if granule != -1:
+            last_granule = granule
+        last_flags = flags
+        pages += 1
+        position = page_end
+    if pages < 2:
+        # A header page alone carries no audio.
+        raise MediaError("INCOMPLETE_AUDIO", INCOMPLETE_AUDIO_MESSAGE)
+    duration = None
+    if last_granule > 0:
+        if codec == "opus":
+            duration = max(0.0, (last_granule - pre_skip) / 48000)
+        elif codec == "vorbis" and vorbis_rate:
+            duration = last_granule / vorbis_rate
+    return {"codec": codec, "pages": pages, "eos": bool(last_flags & 0x04), "duration": duration}
+
+
 def ogg_duration_seconds(data: bytes) -> float | None:
-    """Duration of an Ogg Opus/Vorbis stream from its last page granule."""
-    index = data.rfind(b"OggS")
-    if index < 0 or len(data) < index + 14:
+    """Duration of a valid Ogg Opus/Vorbis stream, or None if it cannot be read."""
+    try:
+        return validate_ogg(data)["duration"]
+    except MediaError:
         return None
-    granule = struct.unpack_from("<q", data, index + 6)[0]
-    if granule <= 0:
-        return None
-    if b"OpusHead" in data[:200]:
-        head = data.find(b"OpusHead")
-        pre_skip = struct.unpack_from("<H", data, head + 10)[0] if head >= 0 else 0
-        return max(0.0, (granule - pre_skip) / 48000)
-    vorbis = data.find(b"\x01vorbis")
-    if vorbis >= 0:
-        rate = struct.unpack_from("<I", data, vorbis + 12)[0]
-        return granule / rate if rate else None
-    return None
 
 
-def wav_duration_seconds(data: bytes) -> float | None:
+def wav_info(data: bytes) -> dict | None:
     try:
         import wave
 
         with wave.open(io.BytesIO(data)) as handle:
-            return handle.getnframes() / float(handle.getframerate())
-    except Exception:  # noqa: BLE001
+            frames = handle.getnframes()
+            rate = handle.getframerate()
+            info = {
+                "channels": handle.getnchannels(),
+                "rate": rate,
+                "sampleWidth": handle.getsampwidth(),
+                "frames": frames,
+                "duration": frames / float(rate) if rate else None,
+            }
+        # The header must not claim more audio than the file contains.
+        if frames * info["channels"] * info["sampleWidth"] > len(data):
+            return None
+        return info
+    except Exception:  # noqa: BLE001 - any parse failure means "not a usable WAV"
         return None
 
 
-def convert_with_ffmpeg(data: bytes, source_format: str, timeout: int) -> bytes:
-    """Convert unsupported audio (for example AMR) to 16 kHz mono WAV."""
-    binary = os.getenv("FFMPEG_PATH") or shutil.which("ffmpeg")
+def wav_duration_seconds(data: bytes) -> float | None:
+    info = wav_info(data)
+    return info["duration"] if info else None
+
+
+def ffmpeg_binary() -> str | None:
+    """FFMPEG_PATH if set (must exist), otherwise ffmpeg on PATH."""
+    configured = os.getenv("FFMPEG_PATH", "").strip()
+    if configured:
+        return configured if os.path.isfile(configured) else None
+    return shutil.which("ffmpeg")
+
+
+def normalize_audio(data: bytes, source_format: str, timeout: int, max_seconds: int) -> bytes:
+    """Decode any supported input and re-encode it as 16 kHz mono 16-bit PCM WAV.
+
+    Raises MediaError for audio that FFmpeg cannot decode (a bad file) and
+    ServiceError when FFmpeg itself is unavailable or too slow.
+    """
+    binary = ffmpeg_binary()
     if not binary:
-        raise MediaError(
-            "UNSUPPORTED_AUDIO",
-            "This audio format is not supported. Please send a WhatsApp voice note.",
+        raise ServiceError(
+            "FFMPEG_UNAVAILABLE",
+            "FFmpeg is required to convert voice notes. Install it or set FFMPEG_PATH.",
+            retryable=False,
         )
     with tempfile.TemporaryDirectory(prefix="tradeflow-audio-") as folder:
         source = os.path.join(folder, f"input.{source_format}")
         target = os.path.join(folder, "output.wav")
         with open(source, "wb") as handle:
             handle.write(data)
+        command = [
+            binary, "-nostdin", "-hide_banner", "-loglevel", "error", "-xerror",
+            "-i", source, "-map", "0:a:0", "-vn",
+            # One second of headroom so an over-long input is detected, not silently cut.
+            "-t", str(max_seconds + 1),
+            "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-f", "wav", "-y", target,
+        ]
         try:
-            subprocess.run(
-                [binary, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
-                 "-i", source, "-t", str(limits()["audioMaxSeconds"]),
-                 "-ac", "1", "-ar", "16000", target],
-                check=True, timeout=timeout, capture_output=True,
-            )
-        except (subprocess.SubprocessError, OSError) as error:
-            raise MediaError("UNSUPPORTED_AUDIO", "The audio could not be converted.") from error
+            completed = subprocess.run(command, timeout=timeout, capture_output=True, check=False)
+        except subprocess.TimeoutExpired as error:
+            raise ServiceError("AUDIO_CONVERSION_TIMEOUT", "Audio conversion took too long.", retryable=True) from error
+        except OSError as error:
+            raise ServiceError("FFMPEG_UNAVAILABLE", "FFmpeg could not be started.", retryable=False) from error
+        if completed.returncode != 0:
+            detail = completed.stderr.decode("utf-8", "replace")[-300:].lower()
+            code = "INCOMPLETE_AUDIO" if ("end of file" in detail or "truncat" in detail) else "CORRUPT_AUDIO"
+            logger.info("ffmpeg rejected audio (%s, exit %s)", code, completed.returncode)
+            raise MediaError(code, INCOMPLETE_AUDIO_MESSAGE if code == "INCOMPLETE_AUDIO" else CORRUPT_AUDIO_MESSAGE)
+        if not os.path.exists(target):
+            raise MediaError("CORRUPT_AUDIO", CORRUPT_AUDIO_MESSAGE)
         with open(target, "rb") as handle:
-            return handle.read()
+            output = handle.read()
+    info = wav_info(output)
+    if not info or info["frames"] == 0:
+        raise MediaError("CORRUPT_AUDIO", CORRUPT_AUDIO_MESSAGE)
+    if (info["channels"], info["rate"], info["sampleWidth"]) != (1, 16000, 2):
+        raise ServiceError("AUDIO_CONVERSION_FAILED", "FFmpeg produced an unexpected audio format.", retryable=False)
+    return output
+
+
+def convert_with_ffmpeg(data: bytes, source_format: str, timeout: int) -> bytes:
+    """Kept for compatibility: AMR/AAC/3GP conversion with the old customer-facing error."""
+    if not ffmpeg_binary():
+        raise MediaError(
+            "UNSUPPORTED_AUDIO",
+            "This audio format is not supported. Please send a WhatsApp voice note.",
+        )
+    return normalize_audio(data, source_format, timeout, limits()["audioMaxSeconds"])
 
 
 def _local_transcribe(data: bytes, audio_format: str) -> tuple[str, str | None]:
@@ -294,32 +446,70 @@ def _local_transcribe(data: bytes, audio_format: str) -> tuple[str, str | None]:
     from faster_whisper import WhisperModel  # optional dependency
 
     model = WhisperModel(os.getenv("LOCAL_STT_MODEL", "small"), device="cpu", compute_type="int8")
-    with tempfile.NamedTemporaryFile(suffix=f".{audio_format}") as handle:
+    with tempfile.NamedTemporaryFile(suffix=f".{audio_format}", delete=False) as handle:
         handle.write(data)
-        handle.flush()
-        segments, info = model.transcribe(handle.name, vad_filter=True)
+        name = handle.name
+    try:
+        segments, info = model.transcribe(name, vad_filter=True)
         text = " ".join(segment.text.strip() for segment in segments)
+    finally:
+        os.unlink(name)
     return text.strip(), getattr(info, "language", None)
+
+
+def _too_long(duration: float | None, max_seconds: int) -> bool:
+    return duration is not None and duration > max_seconds + 0.5
 
 
 def process_audio(data: bytes) -> MediaResult:
     lim = limits()
     if len(data) > lim["audioMaxBytes"]:
         raise MediaError("FILE_TOO_LARGE", "The voice note is too long or too large.")
+    if len(data) < 64:
+        raise MediaError("INCOMPLETE_AUDIO", INCOMPLETE_AUDIO_MESSAGE)
     audio_format = sniff(data)
     warnings: list[str] = []
+    too_long = MediaError("AUDIO_TOO_LONG", f"Voice notes can be at most {lim['audioMaxSeconds']} seconds long.")
+
     if audio_format in CONVERTIBLE_AUDIO:
-        data = convert_with_ffmpeg(data, audio_format, lim["processingSeconds"])
-        audio_format = "wav"
-        warnings.append("converted_with_ffmpeg")
-    if audio_format not in SUPPORTED_AUDIO:
+        if not ffmpeg_binary():
+            raise MediaError("UNSUPPORTED_AUDIO", "This audio format is not supported. Please send a WhatsApp voice note.")
+    elif audio_format not in SUPPORTED_AUDIO:
         raise MediaError("UNSUPPORTED_AUDIO", "This audio format is not supported.")
 
-    duration = ogg_duration_seconds(data) if audio_format == "ogg" else (
-        wav_duration_seconds(data) if audio_format == "wav" else None
-    )
-    if duration is not None and duration > lim["audioMaxSeconds"]:
-        raise MediaError("AUDIO_TOO_LONG", f"Voice notes can be at most {lim['audioMaxSeconds']} seconds long.")
+    # Structural checks before any conversion or paid model call.
+    duration = None
+    if audio_format == "ogg":
+        ogg = validate_ogg(data)
+        duration = ogg["duration"]
+        if not ogg["eos"]:
+            warnings.append("ogg_missing_end_of_stream")
+    elif audio_format == "wav":
+        info = wav_info(data)
+        if not info or info["frames"] == 0:
+            raise MediaError("INCOMPLETE_AUDIO" if info else "CORRUPT_AUDIO",
+                             INCOMPLETE_AUDIO_MESSAGE if info else CORRUPT_AUDIO_MESSAGE)
+        duration = info["duration"]
+    if _too_long(duration, lim["audioMaxSeconds"]):
+        raise too_long
+
+    # Normalise to 16 kHz mono PCM WAV, which every SIE speech model decodes.
+    # WhatsApp OGG/Opus needs FFmpeg; a WAV or MP3 is sent as-is when FFmpeg
+    # is not installed, as before.
+    if ffmpeg_binary():
+        data = normalize_audio(data, audio_format, lim["processingSeconds"], lim["audioMaxSeconds"])
+        duration = wav_duration_seconds(data)
+        if audio_format != "wav":
+            warnings.append(f"converted_from_{audio_format}")
+        audio_format = "wav"
+        if _too_long(duration, lim["audioMaxSeconds"]):
+            raise too_long
+    elif audio_format == "ogg":
+        raise ServiceError(
+            "FFMPEG_UNAVAILABLE",
+            "FFmpeg is required to convert WhatsApp voice notes. Install it or set FFMPEG_PATH.",
+            retryable=False,
+        )
 
     model = sie_service._optional_setting("SIE_STT_MODEL")
     if not model:
@@ -336,7 +526,11 @@ def process_audio(data: bytes) -> MediaResult:
         language = payload.get("language")
         if payload.get("duration_ms"):
             duration = payload["duration_ms"] / 1000
-    except Exception:
+    except Exception as error:  # noqa: BLE001 - classified below
+        classified = sie_service.classify_sie_error(error)
+        if classified and classified["invalidInput"]:
+            # The decoder refused the audio: a permanent problem with this file.
+            raise MediaError("CORRUPT_AUDIO", CORRUPT_AUDIO_MESSAGE) from error
         if os.getenv("LOCAL_STT_FALLBACK", "").lower() != "faster-whisper":
             raise
         text, language = _local_transcribe(data, audio_format)

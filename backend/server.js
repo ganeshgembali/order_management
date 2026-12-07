@@ -16,10 +16,33 @@ app.get("/health", (_req, res) => {
   res.status(200).json({ status: "ok" });
 });
 
+// FRONTEND_ORIGIN accepts one origin or a comma-separated list, for example
+// "http://localhost:5173,https://tradeflow-ai.vercel.app". The request's
+// Origin is echoed only when it is in the list.
+function allowedOrigins() {
+  return String(process.env.FRONTEND_ORIGIN || "http://localhost:5173")
+    .split(",")
+    .map((origin) => origin.trim().replace(/\/+$/, ""))
+    .filter(Boolean);
+}
+
 app.use((req, res, next) => {
-  res.setHeader("Access-Control-Allow-Origin", process.env.FRONTEND_ORIGIN || "http://localhost:5173");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+  const origin = req.get("Origin");
+  const allowed = allowedOrigins();
+  res.setHeader("Vary", "Origin");
+  if (origin && allowed.includes(origin)) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+  } else if (!origin && allowed.length === 1) {
+    res.setHeader("Access-Control-Allow-Origin", allowed[0]);
+  }
+  // ngrok-skip-browser-warning lets the dashboard call a free ngrok tunnel
+  // without receiving ngrok's HTML interstitial page.
+  res.setHeader(
+    "Access-Control-Allow-Headers",
+    "Content-Type, Authorization, ngrok-skip-browser-warning"
+  );
   res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,DELETE,OPTIONS");
+  res.setHeader("Access-Control-Expose-Headers", "Content-Disposition");
   if (req.method === "OPTIONS") {
     return res.sendStatus(204);
   }
