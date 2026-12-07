@@ -437,12 +437,28 @@ Set-Location .\frontend
 npm run build
 ```
 
-To check live SIE connectivity and the embedding dimension:
+To check the SIE configuration and models (run from `ai-service`; the API
+key is never printed, and one of the three modes is required):
 
 ```powershell
 Set-Location .\ai-service
-.\.venv\Scripts\python.exe verify_sie_models.py
+# GET /v1/models and model capabilities. No inference, no credits.
+.\.venv\Scripts\python.exe verify_sie_models.py --catalogue
+# Price quotes from /v1/estimate. No inference, no credits.
+.\.venv\Scripts\python.exe verify_sie_models.py --estimate
+# One minimal real request each to Qwen/Qwen3.8-27B-FP8, BAAI/bge-m3,
+# zai-org/GLM-OCR and openai/whisper-large-v3-turbo. Uses a few credits.
+.\.venv\Scripts\python.exe verify_sie_models.py --smoke-test
 ```
+
+The smoke test reports each model as *Available and successfully tested*,
+*Listed but request failed*, *Not available on this endpoint* or
+*Unsupported capability*, and exits with 0 only when all pass. Cold starts
+(`503 PROVISIONING` / `503 MODEL_LOADING`) are retried by the SDK until
+`--provision-timeout` seconds (default 300). The built-in audio sample is a
+1-second tone, so Whisper returns an empty transcript; pass
+`--audio my_voice.ogg` to check real speech, and `--image my_list.jpg` for
+your own OCR sample (both under 2 MB). `--only ocr,stt` runs a subset.
 
 ## Troubleshooting
 
