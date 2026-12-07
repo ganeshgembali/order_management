@@ -1,8 +1,9 @@
+import { BarChart, StatusChart } from "../components/Charts.jsx";
 import { EmptyState, ErrorState, Spinner, StatusBadge, formatDate, formatDateTime, formatMoney, useLoad } from "../components/ui.jsx";
 
-function Metric({ label, value, alert }) {
+function Metric({ label, value, alert, accent }) {
   return (
-    <article className={`card metric ${alert ? "alert" : ""}`}>
+    <article className={`card metric ${alert ? "alert" : ""} ${accent ? "accent" : ""}`}>
       <span>{label}</span>
       <strong>{value}</strong>
     </article>
@@ -23,10 +24,26 @@ export default function Dashboard({ api, refreshKey, openCustomer, go }) {
         <Metric label="Held orders" value={data.heldOrders} />
         <Metric label="Stock review" value={data.needsClarificationOrders ?? 0} />
         <Metric label="Customers" value={data.totalCustomers} />
-        <Metric label="Approved revenue" value={formatMoney(data.approvedRevenue)} />
+        <Metric label="Approved sales" value={formatMoney(data.approvedRevenue)} accent />
         <Metric label="Receivables outstanding" value={formatMoney(data.totalReceivables)} />
         <Metric label="Overdue" value={formatMoney(data.overdueAmount)} alert={data.overdueAmount > 0} />
         <Metric label="Low-stock products" value={data.lowStockProducts.length} alert={data.lowStockProducts.length > 0} />
+        <Metric label="Media needing review" value={data.mediaNeedsReview ?? 0} alert={data.mediaNeedsReview > 0} />
+      </div>
+
+      <div className="grid-2">
+        <section className="card">
+          <div className="card-head"><h2>Approved sales, last 14 days</h2><button className="btn btn-sm" onClick={() => go("reports")}>Reports</button></div>
+          <div className="card-body">
+            {(data.salesSeries || []).some((row) => row.amount > 0)
+              ? <BarChart data={data.salesSeries} />
+              : <EmptyState title="No approved sales in the last 14 days" />}
+          </div>
+        </section>
+        <section className="card">
+          <div className="card-head"><h2>Orders by status</h2></div>
+          <div className="card-body"><StatusChart data={data.statusCounts || []} /></div>
+        </section>
       </div>
 
       <div className="grid-2">
@@ -109,7 +126,10 @@ export default function Dashboard({ api, refreshKey, openCustomer, go }) {
                     <tr key={message._id}>
                       <td>
                         <strong>{message.direction === "INBOUND" ? "From" : "To"} {message.customerId?.name || message.customerId?.whatsappPhone || message.senderPhone || message.recipientPhone || "unknown"}</strong>
-                        <div className="muted small">{(message.text || message.type || "").slice(0, 90)}</div>
+                        <div className="muted small">
+                          {message.type !== "text" && <strong>{{ image: "Photo", audio: "Voice note", document: "PDF" }[message.type] || "Attachment"}: </strong>}
+                          {(message.text || message.extractedText || (message.type === "text" ? "" : "processing...")).slice(0, 90)}
+                        </div>
                       </td>
                       <td className="nowrap muted small">{formatDateTime(message.createdAt)}</td>
                     </tr>

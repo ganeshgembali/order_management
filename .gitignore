@@ -7,3 +7,4 @@ ai-service/.venv311/
 ai-service/.env
 __pycache__/
 *.py[cod]
+backend/storage/

@@ -41,36 +41,7 @@ const credit = require("../services/creditService");
 const { approveOrder, rejectOrder, generateOrderNumber } = require("../services/orderService");
 
 
-// FerretDB compatibility (opt-in, TEST_MONGO_FERRETDB_COMPAT=1).
-// approveOrder() uses an aggregation-pipeline update and an $expr filter for
-// its atomic stock and credit guards. FerretDB implements neither, so when this
-// flag is set the two statements are replaced by an equivalent read +
-// optimistic-concurrency write. Against real MongoDB leave the flag unset: the
-// production statements then run unmodified.
-function installFerretCompatShim() {
-  const originalProductUpdate = Product.findOneAndUpdate.bind(Product);
-  Product.findOneAndUpdate = async (filter, update, options) => {
-    if (!Array.isArray(update)) return originalProductUpdate(filter, update, options);
-    const quantity = filter.$expr.$gte[1];
-    const doc = await Product.collection.findOne({ _id: filter._id, isActive: true });
-    const current = doc ? doc.stock ?? doc.stockQuantity : null;
-    if (!doc || !(current >= quantity)) return null;
-    const next = Math.max(0, current - quantity);
-    const guard = { _id: doc._id };
-    if (doc.stock !== undefined && doc.stock !== null) guard.stock = doc.stock;
-    const result = await Product.collection.updateOne(guard, {
-      $set: { stock: next, stockQuantity: next },
-    });
-    return result.modifiedCount === 1 ? { ...doc, stock: next, stockQuantity: next } : null;
-  };
-
-  // Rollback path: FerretDB rejects the projection Mongoose adds for the
-  // select:false embedding fields on findAndModify.
-  Product.findByIdAndUpdate = async (id, update) => {
-    await Product.collection.updateOne({ _id: new mongoose.Types.ObjectId(String(id)) }, update);
-    return null;
-  };
-}
+const { installFerretCompatShim } = require("./helpers/ferretCompat");
 
 const models = [Customer, Conversation, Message, Order, Product, Counter, CreditTransaction];
 const ALICE = "+919900000001";

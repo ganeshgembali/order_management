@@ -3,7 +3,10 @@ import "./App.css";
 import { TOKEN_KEY, checkToken, loginErrorMessage, request } from "./api.js";
 import CustomerDetail from "./components/CustomerDetail.jsx";
 import { ConfirmDialog, Icon, Spinner, ToastProvider, useToast } from "./components/ui.jsx";
+import { BRAND, Logo } from "./components/Brand.jsx";
 import Conversations from "./pages/Conversations.jsx";
+import Reports from "./pages/Reports.jsx";
+import Settings from "./pages/Settings.jsx";
 import Credit from "./pages/Credit.jsx";
 import Customers from "./pages/Customers.jsx";
 import Dashboard from "./pages/Dashboard.jsx";
@@ -11,12 +14,14 @@ import Orders from "./pages/Orders.jsx";
 import Products from "./pages/Products.jsx";
 
 const PAGES = [
-  { key: "dashboard", label: "Dashboard", subtitle: "Business overview", component: Dashboard },
-  { key: "orders", label: "Orders", subtitle: "Review, approve and track orders", component: Orders },
-  { key: "customers", label: "Customers", subtitle: "Accounts, credit and payments", component: Customers },
-  { key: "credit", label: "Credit & payments", subtitle: "Receivables, overdue accounts and collections", component: Credit },
-  { key: "products", label: "Products", subtitle: "Catalogue, prices and stock", component: Products },
-  { key: "conversations", label: "Conversations", subtitle: "WhatsApp messages by customer", component: Conversations },
+  { key: "dashboard", icon: "dashboard", label: "Dashboard", subtitle: "Sales, orders, receivables and stock at a glance", component: Dashboard },
+  { key: "orders", icon: "orders", label: "Orders", subtitle: "Review, approve and track customer orders", component: Orders },
+  { key: "products", icon: "products", label: "Products & Inventory", subtitle: "Catalogue, prices and stock levels", component: Products },
+  { key: "customers", icon: "customers", label: "Customers", subtitle: "Accounts, credit terms and history", component: Customers },
+  { key: "credit", icon: "credit", label: "Credit & Payments", subtitle: "Receivables, collections and reminders", component: Credit },
+  { key: "conversations", icon: "conversations", label: "WhatsApp Inbox", subtitle: "Messages, photos, voice notes and PDFs by customer", component: Conversations },
+  { key: "reports", icon: "reports", label: "Reports", subtitle: "Sales, debt, collections and stock reports", component: Reports },
+  { key: "settings", icon: "settings", label: "Settings", subtitle: "Business details, AI models and media processing", component: Settings },
 ];
 
 function Login({ onLogin, initialError }) {
@@ -42,9 +47,10 @@ function Login({ onLogin, initialError }) {
   return (
     <main className="login">
       <form className="card login-card" onSubmit={submit}>
+        <Logo />
         <div>
-          <p className="muted small">WHOLESALE OPERATIONS</p>
-          <h1>Order Management</h1>
+          <h1>Sign in</h1>
+          <p className="muted small">{BRAND.tagline}</p>
         </div>
         <label className="field">
           <span>Admin API token</span>
@@ -78,18 +84,20 @@ function Shell({ token, onLogout }) {
   const bump = useCallback(() => setRefreshKey((value) => value + 1), []);
   const current = PAGES.find((item) => item.key === page);
   const Page = current.component;
+  useEffect(() => {
+    document.title = `${current.label} · ${BRAND.name}`;
+  }, [current.label]);
 
   return (
     <div className="app">
       <aside className="sidebar">
         <div className="brand">
-          <div className="brand-mark">OM</div>
-          <div>Order Manager<small>WhatsApp wholesale</small></div>
+          <Logo inverse compact />
         </div>
         <nav className="nav" aria-label="Main">
           {PAGES.map((item) => (
             <button key={item.key} className={page === item.key ? "active" : ""} onClick={() => setPage(item.key)} aria-current={page === item.key ? "page" : undefined}>
-              <Icon name={item.key === "credit" ? "credit" : item.key} />
+              <Icon name={item.icon} />
               <span>{item.label}</span>
             </button>
           ))}
@@ -98,6 +106,7 @@ function Shell({ token, onLogout }) {
       <div className="main">
         <header className="topbar">
           <div>
+            <p className="crumb">{BRAND.name}</p>
             <h1>{current.label}</h1>
             <p>{current.subtitle}</p>
           </div>
@@ -151,7 +160,13 @@ function Root() {
     return () => { cancelled = true; };
   }, [token, checking, logout]);
 
-  if (token && checking) return <main className="login"><Spinner text="Checking your session..." /></main>;
+  if (token && checking) {
+    return (
+      <main className="login">
+        <div className="card login-card"><Logo /><Spinner text="Checking your session..." /></div>
+      </main>
+    );
+  }
   if (!token) {
     return (
       <Login

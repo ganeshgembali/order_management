@@ -7,6 +7,7 @@ const webhookRoutes = require("./routes/webhookRoutes");
 const twilioWebhookRoutes = require("./routes/twilioWebhookRoutes");
 const adminRoutes = require("./routes/adminRoutes");
 const { migrateOpeningBalances } = require("./services/creditService");
+const { startMediaWorker } = require("./services/mediaJobService");
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -47,6 +48,11 @@ async function startServer() {
     console.log(`Credit ledger check complete (${migration.created} opening balance(s) created).`);
   } catch (error) {
     console.error("Credit ledger migration failed:", error.message);
+  }
+
+  if (mongoose.connection.readyState === 1 && process.env.MEDIA_WORKER_DISABLED !== "1") {
+    startMediaWorker();
+    console.log("Media processing worker started.");
   }
 
   app.listen(PORT, () => {

@@ -92,7 +92,25 @@ function ApproveModal({ api, order, onClose, onDone }) {
   );
 }
 
-function OrderDetail({ order, onClose, onApprove, onReject }) {
+function OrderDetail({ api, order, onClose, onApprove, onReject }) {
+  const notify = useToast();
+  const [downloading, setDownloading] = useState(false);
+  async function downloadInvoice() {
+    setDownloading(true);
+    try {
+      const blob = await api(`/api/admin/orders/${order._id}/invoice.pdf`, { raw: true });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `invoice-${order.orderNumber}.pdf`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      notify("error", error.message);
+    } finally {
+      setDownloading(false);
+    }
+  }
   const credit = order.creditValidation || {};
   const approval = order.approval || {};
   return (
@@ -102,6 +120,9 @@ function OrderDetail({ order, onClose, onApprove, onReject }) {
       wide
       footer={
         <>
+          {order.status === "APPROVED" && (
+            <button className="btn" onClick={downloadInvoice} disabled={downloading}>{downloading ? "Preparing..." : "Download invoice"}</button>
+          )}
           {canReject(order) && <button className="btn btn-danger" onClick={onReject}>Reject</button>}
           {canApprove(order) && <button className="btn btn-primary" onClick={onApprove}>Approve</button>}
           <button className="btn" onClick={onClose}>Close</button>
@@ -224,7 +245,7 @@ export default function Orders({ api, refreshKey, onChanged, openCustomer }) {
                         {order.creditApproval?.exception && <div className="danger-text">exception</div>}
                         {order.dueDate && order.paymentStatus !== "PAID" && <div className="muted">due {formatDate(order.dueDate)}</div>}
                       </td>
-                      <td className="nowrap">{formatDate(order.createdAt)}</td>
+                      <td className="nowrap">{formatDateTime(order.createdAt)}</td>
                       <td>
                         <div className="row-actions">
                           {canApprove(order) && <button className="btn btn-sm btn-primary" onClick={() => setDialog({ type: "approve", order })}>Approve</button>}
@@ -241,6 +262,7 @@ export default function Orders({ api, refreshKey, onChanged, openCustomer }) {
 
       {selected && !dialog && (
         <OrderDetail
+          api={api}
           order={selected}
           onClose={() => setSelected(null)}
           onApprove={() => setDialog({ type: "approve", order: selected })}

@@ -79,6 +79,9 @@ export default function Products({ api, refreshKey, onChanged }) {
   const { data, loading, error, reload } = useLoad(() => api("/api/admin/products"), [refreshKey]);
   const [search, setSearch] = useState("");
   const [stockFilter, setStockFilter] = useState("");
+  const [category, setCategory] = useState("");
+  const [page, setPage] = useState(1);
+  const PAGE_SIZE = 20;
   const [editing, setEditing] = useState(null);
   const notify = useToast();
 
@@ -87,11 +90,16 @@ export default function Products({ api, refreshKey, onChanged }) {
     return (data || []).filter(
       (product) =>
         (!term || [product.name, product.productCode, product.brand, product.category].some((value) => (value || "").toLowerCase().includes(term))) &&
+        (!category || product.category === category) &&
         (!stockFilter ||
           (stockFilter === "low" && product.stock <= Number(product.reorderLevel || 0)) ||
           (stockFilter === "inactive" && !product.isActive))
     );
-  }, [data, search, stockFilter]);
+  }, [data, search, stockFilter, category]);
+  const categories = useMemo(() => [...new Set((data || []).map((product) => product.category).filter(Boolean))].sort(), [data]);
+  const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+  const currentPage = Math.min(page, pages);
+  const visible = rows.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
 
   async function reindex(product) {
     try {
@@ -106,8 +114,12 @@ export default function Products({ api, refreshKey, onChanged }) {
   return (
     <>
       <div className="toolbar">
-        <input type="search" placeholder="Search name, code, brand or category" value={search} onChange={(event) => setSearch(event.target.value)} aria-label="Search products" />
-        <select value={stockFilter} onChange={(event) => setStockFilter(event.target.value)} aria-label="Filter products">
+        <input type="search" placeholder="Search name, code, brand or category" value={search} onChange={(event) => { setSearch(event.target.value); setPage(1); }} aria-label="Search products" />
+        <select value={category} onChange={(event) => { setCategory(event.target.value); setPage(1); }} aria-label="Filter by category">
+          <option value="">All categories</option>
+          {categories.map((value) => <option key={value} value={value}>{value}</option>)}
+        </select>
+        <select value={stockFilter} onChange={(event) => { setStockFilter(event.target.value); setPage(1); }} aria-label="Filter products">
           <option value="">All products</option>
           <option value="low">Low stock</option>
           <option value="inactive">Inactive</option>
@@ -122,7 +134,7 @@ export default function Products({ api, refreshKey, onChanged }) {
               <table>
                 <thead><tr><th>Code</th><th>Product</th><th>Brand</th><th>Category</th><th>Unit</th><th className="num">Pack</th><th className="num">Price</th><th className="num">Stock</th><th className="num">Reorder</th><th>State</th><th /></tr></thead>
                 <tbody>
-                  {rows.map((product) => {
+                  {visible.map((product) => {
                     const low = product.stock <= Number(product.reorderLevel || 0);
                     return (
                       <tr key={product._id}>
@@ -148,6 +160,14 @@ export default function Products({ api, refreshKey, onChanged }) {
                   })}
                 </tbody>
               </table>
+              <div className="pager">
+                <span className="muted">Showing {(currentPage - 1) * PAGE_SIZE + 1}-{Math.min(currentPage * PAGE_SIZE, rows.length)} of {rows.length}</span>
+                <div className="row-actions">
+                  <button className="btn btn-sm" disabled={currentPage <= 1} onClick={() => setPage(currentPage - 1)}>Previous</button>
+                  <span>Page {currentPage} of {pages}</span>
+                  <button className="btn btn-sm" disabled={currentPage >= pages} onClick={() => setPage(currentPage + 1)}>Next</button>
+                </div>
+              </div>
             </div>
           )}
       </section>

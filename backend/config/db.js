@@ -5,6 +5,7 @@ const Message = require("../models/Message");
 const Conversation = require("../models/Conversation");
 const Order = require("../models/Order");
 const CreditTransaction = require("../models/CreditTransaction");
+const MediaJob = require("../models/MediaJob");
 
 async function connectDatabase() {
   const mongoUri = process.env.MONGO_URI || process.env.MONGODB_URI;
@@ -17,6 +18,7 @@ async function connectDatabase() {
   await mongoose.connect(mongoUri);
   await Promise.all([
     CreditTransaction.init(),
+    MediaJob.init(),
     Customer.init(),
     Product.init(),
     Message.init(),

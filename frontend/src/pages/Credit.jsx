@@ -1,11 +1,26 @@
 import { useState } from "react";
 import { PaymentModal } from "../components/CreditModals.jsx";
-import { EmptyState, ErrorState, Spinner, StatusBadge, formatDate, formatMoney, useLoad } from "../components/ui.jsx";
+import { EmptyState, ErrorState, Spinner, StatusBadge, formatDate, formatDateTime, formatMoney, useLoad, useToast } from "../components/ui.jsx";
 import { dueBadge } from "./Customers.jsx";
 
 export default function Credit({ api, refreshKey, onChanged, openCustomer }) {
   const { data, loading, error, reload } = useLoad(() => api("/api/admin/credit/summary"), [refreshKey]);
   const [paying, setPaying] = useState(null);
+  const reminders = useLoad(() => api("/api/admin/reminders"), [refreshKey]);
+  const [sending, setSending] = useState(null);
+  const notify = useToast();
+  async function remind(row) {
+    setSending(row._id);
+    try {
+      const result = await api(`/api/admin/customers/${row._id}/reminder`, { method: "POST", body: { recordedBy: "Dashboard Admin" } });
+      notify("success", `Reminder sent to ${row.name || row.whatsappPhone} (${result.channel === "TEMPLATE" ? "template" : "WhatsApp message"}).`);
+      reminders.reload();
+    } catch (error) {
+      notify("error", error.message);
+    } finally {
+      setSending(null);
+    }
+  }
   if (loading && !data) return <Spinner />;
   if (error) return <ErrorState message={error} onRetry={reload} />;
 
@@ -108,6 +123,35 @@ export default function Credit({ api, refreshKey, onChanged, openCustomer }) {
           )}
         </section>
       </div>
+
+      <section className="card">
+        <div className="card-head">
+          <h2>Payment reminders</h2>
+          <span className="muted small">Messages are sent only when you click Send. Outside WhatsApp's 24-hour window an approved template is required.</span>
+        </div>
+        {reminders.loading && !reminders.data ? <Spinner /> : reminders.error ? <ErrorState message={reminders.error} onRetry={reminders.reload} /> :
+          !reminders.data.length ? <EmptyState title="Nobody owes anything right now" /> : (
+            <div className="table-wrap">
+              <table>
+                <thead><tr><th>Customer</th><th>Reason</th><th className="num">Outstanding</th><th className="num">Overdue</th><th>Next due</th><th>WhatsApp window</th><th>Last reminder</th><th /></tr></thead>
+                <tbody>
+                  {reminders.data.map((row) => (
+                    <tr key={row._id}>
+                      <td>{customerLink(row)}</td>
+                      <td><StatusBadge status={row.reason} /></td>
+                      <td className="num">{formatMoney(row.outstandingAmount)}</td>
+                      <td className="num">{formatMoney(row.overdueAmount)}</td>
+                      <td>{formatDate(row.nextDueDate)}</td>
+                      <td>{row.withinServiceWindow ? <StatusBadge status="ACTIVE" text="Open" /> : <StatusBadge status="NEUTRAL" text="Template needed" />}</td>
+                      <td className="small">{row.lastReminderAt ? formatDateTime(row.lastReminderAt) : "-"}</td>
+                      <td><button className="btn btn-sm btn-primary" disabled={sending === row._id} onClick={() => remind(row)}>{sending === row._id ? "Sending..." : "Send reminder"}</button></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+      </section>
 
       {paying && (
         <PaymentModal

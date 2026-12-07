@@ -26,6 +26,8 @@ const TONES = {
   PENDING_APPROVAL: "warning", PARTIAL: "warning", PENDING: "warning", PROCESSING: "warning", SUSPENDED: "warning",
   ON_HOLD: "orange", UNPAID: "orange", NEEDS_CLARIFICATION: "info",
   REJECTED: "danger", BLOCKED: "danger", CANCELLED: "danger", OVERDUE: "danger", FAILED: "danger",
+  QUEUED: "info", RECEIVED: "info", NEEDS_REVIEW: "orange", REUSED: "success", AWAITING_CONFIRMATION: "info",
+  DUE_SOON: "warning", OUTSTANDING: "neutral", RECORDED: "success", REVERSED: "danger",
 };
 
 export function StatusBadge({ status, text }) {
@@ -150,6 +152,8 @@ const ICONS = {
   conversations: "M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z",
   logout: "M9 21H5a2 2 0 01-2-2V5a2 2 0 012-2h4M16 17l5-5-5-5M21 12H9",
   refresh: "M23 4v6h-6M1 20v-6h6M3.5 9a9 9 0 0114.9-3.4L23 10M1 14l4.6 4.4A9 9 0 0020.5 15",
+  reports: "M3 3v18h18M7 15l4-4 3 3 6-6",
+  settings: "M12 15a3 3 0 100-6 3 3 0 000 6zM19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z",
 };
 
 export function Icon({ name }) {

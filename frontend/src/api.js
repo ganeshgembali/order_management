@@ -10,7 +10,7 @@ export class ApiError extends Error {
 }
 
 // The token is only ever sent in the Authorization header; it is never logged.
-export async function request(path, { token, method = "GET", body } = {}) {
+export async function request(path, { token, method = "GET", body, raw = false } = {}) {
   let response;
   try {
     response = await fetch(`${API_BASE}${path}`, {
@@ -26,6 +26,7 @@ export async function request(path, { token, method = "GET", body } = {}) {
       `Cannot reach the backend at ${API_BASE}. Check that it is running and that FRONTEND_ORIGIN allows this page.`
     );
   }
+  if (raw && response.ok) return response.blob();
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
     throw new ApiError(

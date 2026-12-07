@@ -42,7 +42,7 @@ export default function Customers({ api, refreshKey, onChanged, openCustomer }) 
           rows.length === 0 ? <EmptyState title={data?.length ? "No customers match" : "No customers yet"}>Customers are added when they first message the WhatsApp number.</EmptyState> : (
             <div className="table-wrap">
               <table>
-                <thead><tr><th>Customer</th><th>Registration</th><th>Credit</th><th className="num">Limit</th><th className="num">Outstanding</th><th className="num">Available</th><th>Payment due</th><th /></tr></thead>
+                <thead><tr><th>Customer</th><th>Registration</th><th>Credit</th><th className="num">Limit</th><th className="num">Outstanding</th><th className="num">Available</th><th>Terms</th><th>Payment due</th><th /></tr></thead>
                 <tbody>
                   {rows.map((customer) => (
                     <tr key={customer._id}>
@@ -58,6 +58,7 @@ export default function Customers({ api, refreshKey, onChanged, openCustomer }) 
                       <td className="num">{formatMoney(customer.credit.creditLimit)}</td>
                       <td className="num">{formatMoney(customer.credit.outstandingAmount)}</td>
                       <td className="num">{formatMoney(customer.credit.availableCredit)}</td>
+                      <td className="nowrap">{customer.credit.paymentTermsDays} days</td>
                       <td>{dueBadge(customer.credit)}</td>
                       <td>
                         <div className="row-actions">

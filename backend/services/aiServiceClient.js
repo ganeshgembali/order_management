@@ -25,8 +25,10 @@ function getConfig() {
   return { baseUrl: url.toString().replace(/\/+$/, ""), timeoutMs };
 }
 
-async function postJson(path, body) {
-  const { baseUrl, timeoutMs } = getConfig();
+async function postJson(path, body, options = {}) {
+  const config = getConfig();
+  const baseUrl = config.baseUrl;
+  const timeoutMs = options.timeoutMs || config.timeoutMs;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -95,7 +97,9 @@ async function healthCheck() {
   }
 }
 
-async function extractOrder(text, context = []) {
+const EXTRACTION_SOURCES = ["text", "image_ocr", "image_vision", "voice_transcript", "pdf_text"];
+
+async function extractOrder(text, context = [], options = {}) {
   if (typeof text !== "string" || !text.trim()) {
     throw new Error("Customer message text is required.");
   }
@@ -103,9 +107,11 @@ async function extractOrder(text, context = []) {
     throw new Error("Conversation context must contain at most 8 messages.");
   }
 
+  const source = EXTRACTION_SOURCES.includes(options.source) ? options.source : "text";
   const payload = await postJson("/extract-order", {
-    text: text.trim(),
+    text: text.trim().slice(0, 8000),
     context,
+    ...(source !== "text" ? { source } : {}),
   });
   if (
     !payload ||
@@ -250,7 +256,79 @@ async function embed(text) {
   return payload;
 }
 
+// Media extraction can take much longer than text calls.
+function mediaTimeoutMs() {
+  const parsed = Number(process.env.MEDIA_AI_TIMEOUT_MS);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 150000;
+}
+
+async function extractMediaText(kind, buffer) {
+  if (!["image", "audio", "pdf"].includes(kind) || !Buffer.isBuffer(buffer) || !buffer.length) {
+    throw new Error("Media extraction request is invalid.");
+  }
+  const payload = await postJson(
+    "/media/extract",
+    { kind, data: buffer.toString("base64") },
+    { timeoutMs: mediaTimeoutMs() }
+  );
+  if (!payload || typeof payload.ok !== "boolean") {
+    throw new Error("AI service returned an invalid media extraction.");
+  }
+  if (payload.ok && typeof payload.text !== "string") {
+    throw new Error("AI service returned an invalid media extraction.");
+  }
+  return payload;
+}
+
+async function editOrder(items, correction) {
+  if (!Array.isArray(items) || !items.length || typeof correction !== "string" || !correction.trim()) {
+    throw new Error("Order edit request is invalid.");
+  }
+  const payload = await postJson("/edit-order", {
+    items: items.map((item) => ({
+      requestedName: String(item.requestedName).slice(0, 200),
+      quantity: Number(item.quantity) > 0 ? Number(item.quantity) : null,
+      unit: item.unit || null,
+      brand: item.brand || null,
+      packSize: item.packSize ?? null,
+    })),
+    correction: correction.trim().slice(0, 1000),
+  });
+  if (!payload || typeof payload.understood !== "boolean" || !Array.isArray(payload.items)) {
+    throw new Error("AI service returned an invalid order edit.");
+  }
+  for (const item of payload.items) {
+    if (
+      !item ||
+      typeof item.requestedName !== "string" ||
+      !(item.quantity === null || item.quantity === undefined || (typeof item.quantity === "number" && item.quantity > 0)) ||
+      !(item.sourceIndex === null || item.sourceIndex === undefined || (Number.isInteger(item.sourceIndex) && item.sourceIndex >= 0 && item.sourceIndex < items.length))
+    ) {
+      throw new Error("AI service returned an invalid order edit.");
+    }
+  }
+  return payload;
+}
+
+async function getAiConfig() {
+  const { baseUrl } = getConfig();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const response = await fetch(`${baseUrl}/config`, { signal: controller.signal });
+    if (!response.ok) throw new Error(`AI service config returned HTTP ${response.status}.`);
+    return await response.json();
+  } catch (error) {
+    throw new Error("Unable to read the AI service configuration.", { cause: error });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 module.exports = {
+  extractMediaText,
+  editOrder,
+  getAiConfig,
   healthCheck,
   extractOrder,
   rerankProducts,

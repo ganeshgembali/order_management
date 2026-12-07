@@ -1,10 +1,31 @@
-# WhatsApp Order Management
+# TradeFlow AI
 
-An order-management application for wholesale customers. Customers submit
-orders through WhatsApp; the backend registers new customers, extracts and
-matches requested products, checks current prices, stock and credit, and
-creates orders for an administrator to review. A React dashboard manages
-products, customers and pending orders.
+**TradeFlow AI — Wholesale Commerce & Operations Platform**
+
+*Smarter Ordering. Intelligent Inventory. Better Business.*
+
+TradeFlow AI lets wholesale customers order over WhatsApp by typing, sending a
+photo of an order list, recording a voice note or sharing a PDF purchase order.
+Every input is turned into text and goes through one order pipeline: AI
+extraction, catalogue matching, price, stock and credit checks, customer
+confirmation, then admin approval. The admin dashboard manages orders,
+inventory, customers, credit, payments, reminders, invoices and reports.
+
+(The GitHub repository keeps its original name, `order_management`.)
+
+## Known limitations
+
+- **Real-model checks:** the OCR, speech-to-text and vision model choices have
+  not been checked against a live SIE account. Run
+  `verify_sie_models.py --catalogue` before relying on them.
+- **Staff accounts:** there is one admin token. Staff accounts and roles
+  (owner, sales, accounts, inventory) are not implemented.
+- **Stock reservation:** pending orders do not reserve stock. Stock is
+  checked when an order is created and again, atomically, on approval.
+- **Transactions:** balance and ledger updates use conditional single-document
+  writes with compensation, not multi-document transactions.
+- **Meta Cloud API:** media sent through the optional Meta webhook is not
+  processed; the media pipeline is built for Twilio.
 
 ## How the applications fit together
 
@@ -12,8 +33,136 @@ products, customers and pending orders.
 | --- | --- | --- |
 | React + Vite frontend | `http://localhost:5173` | Admin dashboard |
 | Express backend | `http://localhost:5000` | Webhooks, MongoDB, order processing and admin API |
-| FastAPI AI service | `http://127.0.0.1:8000` | SIE order extraction and 1024-dimension embeddings |
-| MongoDB | Your configured URI | Customers, conversations, messages, products and orders |
+| FastAPI AI service | `http://127.0.0.1:8000` | SIE order extraction, embeddings, OCR, speech-to-text and PDF text |
+| MongoDB | Your configured URI | Customers, conversations, messages, media jobs, products, orders and ledger |
+
+## Multimodal ordering
+
+```
+Text   ─────────────────────────────┐
+Photo  ─ OCR (vision fallback) ─────┤
+Voice  ─ speech-to-text ────────────┼─> text ─> Qwen extraction ─> BGE-M3 / exact match
+PDF    ─ PyMuPDF text + OCR pages ──┘          ─> Qwen rerank ─> MongoDB price, stock, credit
+                                               ─> customer CONFIRM ─> pending order ─> admin approval
+```
+
+- **Webhook:** the Twilio webhook validates the signature, stores the message
+  and, for media, creates a `media_jobs` record (one per MessageSid) and
+  returns immediately.
+- **Worker:** a worker inside the backend claims jobs from MongoDB, downloads
+  the file with the existing Twilio downloader, checks the real file type
+  from its bytes, stores it privately (`backend/storage/media`, hash-named)
+  and asks the AI service for text. A file already read before (same SHA-256)
+  reuses the stored result, so it is never paid for twice.
+- **Retries:** transient failures retry with backoff up to
+  `MEDIA_JOB_MAX_ATTEMPTS`. Jobs left `PROCESSING` after a restart are picked
+  up again. If the order pipeline was already running, the job goes to
+  `NEEDS_REVIEW` instead, so the customer never gets a second summary.
+- **Confirmation:** orders from photos, voice notes and PDFs are shown back
+  to the customer with catalogue names, prices, total and a credit note. The
+  pending order is created only after the customer replies **CONFIRM**.
+  Corrections such as "change rice to 25 bags", "replace basmati with sona
+  masoori", "remove sunflower oil" or "add 10 bags of toor dal" update the
+  draft and show the summary again. Status and credit questions are answered
+  without losing the open confirmation. Typed orders keep their direct
+  behaviour unless `REQUIRE_TEXT_ORDER_CONFIRMATION=1`.
+- **Unreadable input:** blurry or empty photos, silence, unsupported audio,
+  and encrypted, malformed or oversized PDFs get a clear WhatsApp reply. The
+  job shows as `NEEDS_REVIEW` under Settings > Media processing queue and in
+  the WhatsApp Inbox, where an admin can retry it.
+- **Retention:** stored files are deleted after `MEDIA_RETENTION_DAYS`. The
+  extracted text and job history are kept.
+
+### SIE models
+
+One SIE API key (`SIE_API_KEY`) is used for every model. Each task has its own
+model setting in `ai-service/.env`.
+
+| Task | Setting | Default | Why |
+| --- | --- | --- | --- |
+| Extraction, intents, reranking, replies, order edits | `SIE_LLM_MODEL` | your existing Qwen model | unchanged |
+| Embeddings (1024-d) | `SIE_EMBEDDING_MODEL` | `BAAI/bge-m3` | unchanged; existing vectors stay valid |
+| Photo and scanned-page OCR | `SIE_OCR_MODEL` | `zai-org/GLM-OCR` | built for receipts and handwriting from photos |
+| Scanned PDF pages (optional) | `SIE_PDF_OCR_MODEL` | falls back to `SIE_OCR_MODEL` | set `lightonai/LightOnOCR-2-1B` to try its table layout |
+| Voice notes | `SIE_STT_MODEL` | `openai/whisper-large-v3-turbo` | about 100 languages incl. Hindi and Telugu; accepts OGG |
+| Package photos (optional) | `SIE_VISION_MODEL` | empty | only used if the catalogue lists `image` input, e.g. `Qwen/Qwen3-VL-8B-Instruct` |
+
+NVIDIA Parakeet TDT 0.6B v3 is cheaper but supports about 25 languages,
+mainly European, so it is not the default for Hindi and Telugu customers.
+
+Check what your account can use before relying on it (no credits used):
+
+```bat
+cd ai-service
+.venv\Scripts\python.exe verify_sie_models.py --catalogue
+.venv\Scripts\python.exe verify_sie_models.py --estimate
+```
+
+To make one minimal real request to each of the four models (Qwen chat,
+BGE-M3 embedding, GLM-OCR, Whisper). This uses a few credits:
+
+```bat
+.venv\Scripts\python.exe verify_sie_models.py --smoke-test
+```
+
+Optional flags: `--image my_photo.jpg` and `--audio my_voice.ogg` use your
+own small samples (under 2 MB). `--only ocr,stt` tests a subset.
+`--provision-timeout 300` sets how long to wait for cold starts.
+
+Cost controls: size, page, OCR-page and voice-duration limits are enforced
+before any model call (`MEDIA_*` settings in `ai-service/.env`). Text PDFs use
+PyMuPDF and never call a model. Vision is called only when OCR finds almost no
+text. Every SIE call logs its request id and credits as `sie_usage`; prompts,
+files and keys are never logged.
+
+### Optional: FFmpeg and local transcription on Windows
+
+WhatsApp voice notes are OGG/Opus, which the STT model accepts directly, so
+FFmpeg is **not required**. It is only used to convert rare AMR/AAC/3GP
+files. To enable it:
+
+```bat
+winget install --id Gyan.FFmpeg -e
+```
+
+Open a new terminal and check `ffmpeg -version`. Alternatively, download a
+release build from https://www.gyan.dev/ffmpeg/builds/, unzip it, and set
+`FFMPEG_PATH=C:\ffmpeg\bin\ffmpeg.exe` in `ai-service/.env`.
+
+Local Faster-Whisper is an optional fallback that is used only when SIE
+speech-to-text fails:
+
+```bat
+cd ai-service
+.venv\Scripts\python.exe -m pip install faster-whisper
+```
+
+Then set `LOCAL_STT_FALLBACK=faster-whisper` (and optionally
+`LOCAL_STT_MODEL=small`) in `ai-service/.env`.
+
+## Dashboard
+
+The dashboard has eight pages:
+
+- **Dashboard:** KPIs, 14-day sales chart, order-status chart, low stock and recent activity.
+- **Orders:** search, filters, details, approve with payment mode, reject with reason, and invoice PDF.
+- **Products & Inventory:** search, category and stock filters, pagination, add and edit forms.
+- **Customers:** credit terms, due status, payments, order history, conversation and ledger.
+- **Credit & Payments:** receivables, overdue accounts, recent payments and payment reminders.
+- **WhatsApp Inbox:** per-customer threads with photo, audio and PDF previews, OCR text, transcripts, processing status, draft items and confirmation state.
+- **Reports:** daily, weekly and monthly sales, product- and customer-wise sales, outstanding debt, collections and low stock, with CSV export that opens in Excel.
+- **Settings:** business details for invoices, notification preferences, model and worker status (secrets are never shown), media processing queue, and audit history.
+
+Admin actions are written to `audit_logs`. These include approvals and
+rejections, payments, reversals, adjustments, credit-profile changes, price
+and stock changes, settings changes, media retries and reminders.
+
+Payment reminders are sent only when an admin clicks **Send reminder**.
+Inside WhatsApp's 24-hour service window they go as a normal message.
+Outside it they need an approved template (`TWILIO_REMINDER_CONTENT_SID`).
+The same customer cannot be reminded twice within 20 hours.
+
+
 
 The Twilio Sandbox webhook is the recommended local WhatsApp setup. The Meta
 Cloud API webhook remains available as a separate, optional integration.
@@ -25,7 +174,7 @@ Cloud API webhook remains available as a separate, optional integration.
   recent Node.js versions)
 - Python **3.12 or newer**
 - A MongoDB database that the backend can access
-- SIE API credentials and model names for live order extraction and embeddings
+- SIE API credentials (one key) and model names for extraction, embeddings, OCR and speech-to-text
 - A Twilio account with the WhatsApp Sandbox enabled to test inbound WhatsApp
   messages
 - ngrok (or another HTTPS tunnel) when receiving provider webhooks locally
@@ -216,6 +365,10 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 | `ai-service/.env` | `SIE_BASE_URL`, `SIE_API_KEY` | SIE endpoint and key |
 | `ai-service/.env` | `SIE_LLM_MODEL` | Qwen chat model name (extraction, reranking, grounded replies). No default. |
 | `ai-service/.env` | `SIE_EMBEDDING_MODEL` | `BAAI/bge-m3` (1024 dimensions) |
+| `ai-service/.env` | `SIE_OCR_MODEL`, `SIE_STT_MODEL` | OCR and speech-to-text models (same SIE key) |
+| `ai-service/.env` (optional) | `SIE_PDF_OCR_MODEL`, `SIE_VISION_MODEL`, `MEDIA_*` limits, `FFMPEG_PATH`, `LOCAL_STT_FALLBACK` | PDF OCR override, package photos, cost limits, optional converters |
+| `backend/.env` (optional) | `MEDIA_STORAGE_DIR`, `MEDIA_RETENTION_DAYS`, `MEDIA_JOB_MAX_ATTEMPTS`, `MEDIA_SEND_ACK`, `MEDIA_WORKER_DISABLED`, `REQUIRE_TEXT_ORDER_CONFIRMATION` | Media worker, storage and confirmation behaviour |
+| `backend/.env` (optional) | `TWILIO_REMINDER_CONTENT_SID` | Approved template for reminders outside the 24-hour window |
 | `backend/.env` (optional) | `PRODUCT_RERANK_CONFIDENCE_THRESHOLD`, `AI_SERVICE_TIMEOUT_MS`, `PORT`, `FRONTEND_ORIGIN` | Tuning; working defaults |
 | `frontend` (optional) | `VITE_API_BASE_URL` | Backend address for the dashboard (default `http://localhost:5000`) |
 | `backend/.env` (tests only) | `TEST_MONGO_URI`, `TEST_MONGO_EXPECTED_DATABASE`, `TEST_MONGO_ALLOWED_HOSTNAME`, `RUN_ISOLATED_WORKFLOW_TESTS` | Dedicated test database for `npm run test:workflow` |
@@ -223,8 +376,11 @@ node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
 ### Order workflow tests on a dedicated MongoDB
 
 `npm run test:workflow` runs the order workflow (extraction to approval, two
-customers, stock and credit, order numbers, dashboard API) with WhatsApp and
-AI calls replaced by test doubles. It only runs when
+customers, stock and credit, order numbers, dashboard API) and the
+multimodal workflow (photo, voice and PDF orders through the media worker,
+confirmation and corrections, retries, recovery, retention, reports,
+invoices, reminders and audit) with WhatsApp and AI calls replaced by test
+doubles. The two files run one after the other. It only runs when
 `RUN_ISOLATED_WORKFLOW_TESTS=1` and the `TEST_MONGO_*` variables point to an
 empty database whose name contains `test`. It refuses any other database.
 
@@ -441,7 +597,7 @@ To check live SIE connectivity and the embedding dimension:
 
 ```powershell
 Set-Location .\ai-service
-.\.venv\Scripts\python.exe verify_sie_models.py
+.\.venv\Scripts\python.exe verify_sie_models.py --smoke-test
 ```
 
 ## Troubleshooting
