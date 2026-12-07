@@ -82,7 +82,7 @@ const messageSchema = new mongoose.Schema(
     },
     processingStatus: {
       type: String,
-      enum: ["PENDING", "PROCESSING", "PROCESSED", "FAILED"],
+      enum: ["PENDING", "PROCESSING", "QUEUED", "PROCESSED", "FAILED"],
       default: "PENDING",
     },
     processingStartedAt: {
@@ -96,6 +96,26 @@ const messageSchema = new mongoose.Schema(
     deliveryStatus: {
       type: String,
       enum: ["accepted", "sent", "delivered", "read", "failed", null],
+      default: null,
+    },
+    // Text read from attached media (OCR, speech-to-text, PDF). The original
+    // caption stays in `text`; the order pipeline reads both.
+    extractedText: {
+      type: String,
+      default: null,
+    },
+    extractionSource: {
+      type: String,
+      enum: ["image_ocr", "image_vision", "voice_transcript", "pdf_text", null],
+      default: null,
+    },
+    extractionLanguage: {
+      type: String,
+      default: null,
+    },
+    mediaJobId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "MediaJob",
       default: null,
     },
     customerId: {

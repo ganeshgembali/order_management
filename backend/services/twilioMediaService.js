@@ -33,9 +33,23 @@ function isSupportedContentType(contentType) {
   );
 }
 
+function incompleteDownloadError(message) {
+  const error = new Error(message);
+  error.code = "MEDIA_DOWNLOAD_INCOMPLETE";
+  error.retryable = true; // a fresh download usually succeeds
+  return error;
+}
+
 async function readBoundedBody(response, maxBytes) {
-  const declaredSize = Number(response.headers.get("content-length"));
-  if (Number.isFinite(declaredSize) && declaredSize > maxBytes) {
+  const lengthHeader = response.headers.get("content-length");
+  const encoding = String(response.headers.get("content-encoding") || "identity").toLowerCase();
+  // With a content encoding, fetch decompresses and the header is the
+  // compressed size, so it cannot be compared with the bytes read.
+  const declaredSize =
+    lengthHeader !== null && /^\d+$/.test(lengthHeader.trim()) && encoding === "identity"
+      ? Number(lengthHeader)
+      : null;
+  if (declaredSize !== null && declaredSize > maxBytes) {
     throw new Error("Twilio media exceeds the download size limit.");
   }
   if (!response.body) {
@@ -54,6 +68,14 @@ async function readBoundedBody(response, maxBytes) {
       throw new Error("Twilio media exceeds the download size limit.");
     }
     chunks.push(Buffer.from(value));
+  }
+  if (declaredSize !== null && fileSize !== declaredSize) {
+    throw incompleteDownloadError(
+      `Twilio media download was incomplete (${fileSize} of ${declaredSize} bytes).`
+    );
+  }
+  if (fileSize === 0) {
+    throw incompleteDownloadError("Twilio media download contained no data.");
   }
   return { buffer: Buffer.concat(chunks, fileSize), fileSize };
 }

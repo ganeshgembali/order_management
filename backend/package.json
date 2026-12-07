@@ -7,7 +7,7 @@
     "start": "node server.js",
     "dev": "node --watch server.js",
     "test": "node --test",
-    "test:workflow": "node --test tests/orderWorkflow.integration.test.js",
+    "test:workflow": "node --test --test-concurrency=1 tests/orderWorkflow.integration.test.js tests/mediaWorkflow.integration.test.js",
     "import:sample-catalogue": "node scripts/importSampleCatalogue.js",
     "reindex:products": "node scripts/reindexProducts.js",
     "migrate:credit": "node scripts/migrateCreditLedger.js"
@@ -19,6 +19,7 @@
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
     "mongoose": "^8.9.5",
+    "pdfkit": "^0.21.0",
     "twilio": "^6.4.0"
   }
 }

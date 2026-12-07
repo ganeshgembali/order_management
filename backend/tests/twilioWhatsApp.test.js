@@ -171,10 +171,10 @@ test("authenticates media download and follows only Twilio CDN redirects", async
   assert.equal(requests[1].options.headers, undefined);
 });
 
-test("claims a MessageSid once and skips processing a duplicate", async () => {
+test("claims a MessageSid once, queues media for the worker and skips a duplicate", async () => {
   const records = new Map();
   let processCount = 0;
-  let downloadCount = 0;
+  let enqueueCount = 0;
   const MessageModel = {
     async create(document) {
       if (records.has(document.messageId)) {
@@ -218,9 +218,10 @@ test("claims a MessageSid once and skips processing a duplicate", async () => {
       processCount += 1;
     },
     sendMessage: async () => ({ sid: "SM-OUT" }),
-    mediaDownloader: async () => {
-      downloadCount += 1;
-      return { fileSize: 10, contentType: "image/jpeg" };
+    enqueueJob: async (message, form) => {
+      enqueueCount += 1;
+      assert.equal(form.media[0].contentType, "image/jpeg");
+      return { _id: "job-1", messageId: message._id };
     },
   };
 
@@ -229,10 +230,11 @@ test("claims a MessageSid once and skips processing a duplicate", async () => {
 
   assert.equal(first.duplicate, false);
   assert.equal(duplicate.duplicate, true);
-  assert.equal(processCount, 1);
-  assert.equal(downloadCount, 1);
+  assert.equal(first.queued, true);
+  assert.equal(processCount, 0, "media is not processed inside the webhook");
+  assert.equal(enqueueCount, 1);
   assert.equal(records.get(parsed.messageId).provider, "TWILIO");
-  assert.equal(records.get(parsed.messageId).mediaAttachments[0].fileSize, 10);
+  assert.equal(records.get(parsed.messageId).processingStatus, "QUEUED");
 });
 
 test("webhook handler returns valid TwiML and rejects invalid signatures", async () => {

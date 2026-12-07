@@ -7,7 +7,9 @@ const { sendWhatsAppText } = require("./whatsappService");
 const {
   extractOrder,
   generateGroundedResponse,
+  editOrder,
 } = require("./aiServiceClient");
+const { evaluateOrderCredit } = require("./creditService");
 const {
   matchExtractedItem,
   matchesProductConstraints,
@@ -382,6 +384,7 @@ async function processMatchedDraftItems({
   sendText,
   matchItem,
   retriedItemIndex = null,
+  confirmed = false,
 }) {
   const clarificationRequested = await resolveDraftItems({
     customer,
@@ -441,6 +444,7 @@ async function processMatchedDraftItems({
             message,
             sendText,
             matchItem,
+            confirmed,
           });
         }
         return;
@@ -466,7 +470,16 @@ async function processMatchedDraftItems({
     }
   }
 
+  if (conversation.confirmationRequired && !confirmed) {
+    await withProcessingStage("order_confirmation_summary", () =>
+      sendConfirmationSummary({ customer, conversation, sendText })
+    );
+    return;
+  }
+
   conversation.pendingClarification = null;
+  conversation.confirmationRequired = false;
+  conversation.confirmationSource = null;
   await withProcessingStage("order_draft_persistence", () =>
     conversation.save()
   );
@@ -694,12 +707,19 @@ async function sendOrderReceipt(order, customer, conversation, sendText) {
   }
 }
 
+// Text the order pipeline reads: the typed text or caption plus any text
+// read from attached media (OCR, voice transcript, PDF).
+function messageInputText(message) {
+  return [message.text, message.extractedText]
+    .filter((part) => typeof part === "string" && part.trim())
+    .join("\n")
+    .trim();
+}
+
 function hasOrderText(message) {
   return (
     message.type === "text" ||
-    (message.provider === "TWILIO" &&
-      typeof message.text === "string" &&
-      Boolean(message.text.trim()))
+    (message.provider === "TWILIO" && Boolean(messageInputText(message)))
   );
 }
 
@@ -708,17 +728,16 @@ async function getConversationContext(conversation, currentMessage) {
     conversationId: conversation._id,
     _id: { $ne: currentMessage._id },
     direction: { $in: ["INBOUND", "OUTBOUND"] },
-    type: "text",
   })
     .sort({ createdAt: -1 })
     .limit(8)
-    .select("direction text")
+    .select("direction text extractedText")
     .lean();
   return history
     .reverse()
     .map((entry) => ({
       role: entry.direction === "INBOUND" ? "customer" : "assistant",
-      content: String(entry.text || "").slice(0, 2000),
+      content: messageInputText(entry).slice(0, 2000),
     }))
     .filter((entry) => entry.content.trim());
 }
@@ -911,7 +930,7 @@ async function handleNonOrderIntent({
               {
                 customer,
                 orderNumber: extraction.orderNumber,
-                text: message.text,
+                text: messageInputText(message),
               },
               accountDeps
             )
@@ -1019,7 +1038,7 @@ async function handleNonOrderIntent({
   ) {
     facts.lookup = "No active catalogue product matched the supplied name and constraints.";
   }
-  const question = message.text || "";
+  const question = messageInputText(message);
   await sendGroundedIntentReply({
     intent,
     language: language || customer.preferredLanguage || "English",
@@ -1064,7 +1083,9 @@ async function tryExtractReply({ message, conversation, dependencies }) {
       dependencies.getConversationContext || getConversationContext
     )(conversation, message);
     return await withProcessingStage("intent_extraction", () =>
-      (dependencies.extractOrder || extractOrder)(message.text, context)
+      (dependencies.extractOrder || extractOrder)(messageInputText(message), context, {
+        source: message.extractionSource || "text",
+      })
     );
   } catch (error) {
     console.warn(
@@ -1072,11 +1093,150 @@ async function tryExtractReply({ message, conversation, dependencies }) {
       getErrorLogDetails(error, {
         stage: "clarification_reply_extraction",
         messageId: message.messageId,
-        sensitiveValues: [message.text, message.senderPhone],
+        sensitiveValues: [message.text, message.extractedText, message.senderPhone],
       })
     );
     return null;
   }
+}
+
+const CONFIRM_WORDS = /^(confirm(ed)?|yes|ok(ay)?|proceed|place (the )?order|haan|ha|ji|avunu|sare|sari)[.! ]*$/i;
+const SOURCE_LABEL = {
+  image_ocr: "photo",
+  image_vision: "photo",
+  voice_transcript: "voice note",
+  pdf_text: "PDF",
+};
+const CONFIRM_INSTRUCTIONS =
+  'Reply CONFIRM to place this order request, or tell me what to change, for example "change rice to 25 bags", "remove sunflower oil" or "add 10 bags of toor dal".';
+
+// Shows the matched catalogue products, current prices and a credit note,
+// and waits for CONFIRM. Prices, stock and credit come only from MongoDB.
+async function sendConfirmationSummary({ customer, conversation, sendText }) {
+  const Product = require("../models/Product");
+  const lines = [];
+  let total = 0;
+  for (const [index, item] of conversation.draftItems.entries()) {
+    const product = await Product.findById(item.selectedProductId);
+    const price = product ? getProductPrice(product) : null;
+    const subtotal = price === null ? 0 : price * Number(item.quantity);
+    total += subtotal;
+    const unit = product ? product.unit : item.unit;
+    lines.push(
+      `${index + 1}. ${product ? product.name : item.requestedName}: ${item.quantity} ${unit}` +
+        (price === null ? "" : ` x INR ${price.toFixed(2)} = INR ${subtotal.toFixed(2)}`)
+    );
+  }
+  const label = SOURCE_LABEL[conversation.confirmationSource];
+  const credit = evaluateOrderCredit(customer, total);
+  const text = [
+    label ? `From your ${label}, I understood your order as:` : "Please check your order:",
+    ...lines,
+    `Total: INR ${total.toFixed(2)}`,
+    credit.status === "INSUFFICIENT"
+      ? `Note: this is more than your available credit (INR ${credit.availableCredit.toFixed(2)}), so the order will be held for review.`
+      : credit.status === "NOT_ENABLED"
+        ? "Note: credit is not enabled for your account, so an administrator will arrange payment."
+        : null,
+    CONFIRM_INSTRUCTIONS,
+  ]
+    .filter(Boolean)
+    .join("\n");
+  conversation.pendingClarification = { kind: "CONFIRM_ORDER", itemIndex: null, candidates: [] };
+  conversation.state = "AWAITING_CONFIRMATION";
+  conversation.confirmationSummarySentAt = new Date();
+  await conversation.save();
+  await sendAndSaveText(customer.whatsappPhone, text, customer, conversation, sendText);
+}
+
+function normalizedName(value) {
+  return String(value || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+
+async function handleConfirmationReply({
+  text,
+  message,
+  customer,
+  conversation,
+  sendText,
+  matchItem,
+  dependencies,
+}) {
+  const reply = (replyText) =>
+    sendAndSaveText(customer.whatsappPhone, replyText, customer, conversation, sendText);
+
+  if (!conversation.draftItems.length) {
+    conversation.pendingClarification = null;
+    conversation.confirmationRequired = false;
+    await conversation.save();
+    return { handled: false };
+  }
+  if (CONFIRM_WORDS.test(text)) {
+    conversation.pendingClarification = null;
+    await conversation.save();
+    await processMatchedDraftItems({
+      customer,
+      conversation,
+      message,
+      sendText,
+      matchItem,
+      confirmed: true,
+    });
+    return { handled: true };
+  }
+  if (/^(edit|change|no|wrong)[.! ]*$/i.test(text)) {
+    await reply(`What should I change? ${CONFIRM_INSTRUCTIONS}`);
+    return { handled: true };
+  }
+
+  let edit;
+  try {
+    edit = await withProcessingStage("order_edit", () =>
+      (dependencies.editOrder || editOrder)(conversation.draftItems, text)
+    );
+  } catch (error) {
+    console.warn(
+      "Order edit failed:",
+      getErrorLogDetails(error, {
+        stage: "order_edit",
+        messageId: message.messageId,
+        sensitiveValues: [text, customer.whatsappPhone],
+      })
+    );
+    await reply(`Sorry, I could not apply that change. ${CONFIRM_INSTRUCTIONS}`);
+    return { handled: true };
+  }
+  if (!edit.understood) {
+    await reply(`I did not understand that as a change to this order. ${CONFIRM_INSTRUCTIONS}`);
+    return { handled: true };
+  }
+
+  const previous = conversation.draftItems.map(copyDraftItem);
+  conversation.draftItems = edit.items.map((line) => {
+    const source = Number.isInteger(line.sourceIndex) ? previous[line.sourceIndex] : null;
+    const sameProduct =
+      source && normalizedName(source.requestedName) === normalizedName(line.requestedName);
+    if (sameProduct) {
+      return {
+        ...source,
+        quantity: line.quantity ?? source.quantity,
+        unit: line.unit || source.unit,
+      };
+    }
+    return draftItemFromExtraction(line);
+  });
+  if (!conversation.draftItems.length) {
+    conversation.pendingClarification = null;
+    conversation.confirmationRequired = false;
+    conversation.state = "EXTRACTING_ORDER";
+    await conversation.save();
+    await reply("I removed all the items. Send a new order whenever you are ready.");
+    return { handled: true };
+  }
+  conversation.pendingClarification = null;
+  await conversation.save();
+  await processMatchedDraftItems({ customer, conversation, message, sendText, matchItem });
+  return { handled: true };
 }
 
 // Applies a customer's reply to the clarification the bot asked for.
@@ -1092,15 +1252,30 @@ async function handlePendingClarification({
   dependencies,
 }) {
   const pending = conversation.pendingClarification;
-  const text = message.text.trim();
+  const text = messageInputText(message);
 
   // Order-status and account questions always take priority over a stale
   // product clarification; the clarification itself stays open.
   if (detectAccountIntent(text)) return { handled: false };
+  // A new photo, voice note or PDF is a new request; its items are merged
+  // into the draft by the main pipeline.
+  if (message.extractionSource) return { handled: false };
+
+  if (pending.kind === "CONFIRM_ORDER") {
+    return handleConfirmationReply({
+      text,
+      message,
+      customer,
+      conversation,
+      sendText,
+      matchItem,
+      dependencies,
+    });
+  }
   const itemIndex = Number.isInteger(pending.itemIndex) ? pending.itemIndex : 0;
   const draftItem = conversation.draftItems[itemIndex];
 
-  if (!draftItem) {
+  if (!draftItem && pending.kind !== "CONFIRM_ORDER") {
     // The draft this clarification referred to no longer exists.
     conversation.pendingClarification = null;
     await conversation.save();
@@ -1408,7 +1583,8 @@ async function handleIncomingCustomerMessage(
       }
     }
 
-    if (hasOrderText(message) && typeof message.text === "string") {
+    if (hasOrderText(message)) {
+      const inputText = messageInputText(message);
       try {
         let extraction = null;
         if (
@@ -1441,15 +1617,17 @@ async function handleIncomingCustomerMessage(
           let extractionError = null;
           try {
             extraction = await withProcessingStage("intent_extraction", () =>
-              (dependencies.extractOrder || extractOrder)(message.text, context)
+              (dependencies.extractOrder || extractOrder)(inputText, context, {
+                source: message.extractionSource || "text",
+              })
             );
           } catch (error) {
             extractionError = error;
             // Account questions do not need the model: answer them from the
             // sender's own records using the deterministic classifier.
-            const accountIntent = detectAccountIntent(message.text);
+            const accountIntent = detectAccountIntent(inputText);
             if (accountIntent) {
-              const numberMatch = /ORD-\d{4}-\d{3,}/i.exec(message.text);
+              const numberMatch = /ORD-\d{4}-\d{3,}/i.exec(inputText);
               extraction = {
                 intent: accountIntent,
                 language: "English",
@@ -1467,6 +1645,7 @@ async function handleIncomingCustomerMessage(
                 messageId: message.messageId,
                 sensitiveValues: [
                   message.text,
+                  message.extractedText,
                   message.caption,
                   message.senderPhone,
                   message.recipientPhone,
@@ -1485,7 +1664,7 @@ async function handleIncomingCustomerMessage(
         }
 
         if (extraction.intent !== "PLACE_ORDER") {
-          const accountIntent = detectAccountIntent(message.text);
+          const accountIntent = detectAccountIntent(inputText);
           if (
             accountIntent &&
             !["CHECK_ORDER_STATUS", "CHECK_CREDIT", "CHECK_PAYMENT_DUE"].includes(
@@ -1538,7 +1717,8 @@ async function handleIncomingCustomerMessage(
               }).lean()
             )
           : null;
-        const previousDrafts = pendingOrder
+        const keepDrafts = Boolean(pendingOrder) || conversation.confirmationRequired;
+        const previousDrafts = keepDrafts
           ? (conversation.draftItems || [])
               .filter(
                 (item) => item.selectedProductId && hasValidQuantity(item)
@@ -1550,6 +1730,11 @@ async function handleIncomingCustomerMessage(
           ...extraction.items.map(draftItemFromExtraction),
         ];
         conversation.pendingClarification = null;
+        // Orders read from media always need the customer's confirmation.
+        if (message.extractionSource || process.env.REQUIRE_TEXT_ORDER_CONFIRMATION === "1") {
+          conversation.confirmationRequired = true;
+          if (message.extractionSource) conversation.confirmationSource = message.extractionSource;
+        }
         await withProcessingStage("order_draft_persistence", () =>
           conversation.save()
         );
@@ -1572,6 +1757,7 @@ async function handleIncomingCustomerMessage(
             messageId: message.messageId,
             sensitiveValues: [
               message.text,
+              message.extractedText,
               message.caption,
               message.senderPhone,
               message.recipientPhone,
@@ -1653,4 +1839,4 @@ async function handleIncomingCustomerMessage(
   );
 }
 
-module.exports = { handleIncomingCustomerMessage, hasOrderText };
+module.exports = { handleIncomingCustomerMessage, hasOrderText, messageInputText };

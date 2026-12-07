@@ -13,6 +13,16 @@ const {
   getProductStock,
 } = require("../services/productService");
 const CreditTransaction = require("../models/CreditTransaction");
+const MediaJob = require("../models/MediaJob");
+const AuditLog = require("../models/AuditLog");
+const { audit } = require("../services/auditService");
+const { retryJob, workerStatus } = require("../services/mediaJobService");
+const { readMedia } = require("../services/mediaStorage");
+const { getAiConfig } = require("../services/aiServiceClient");
+const { getBusinessSettings, updateBusinessSettings } = require("../services/settingsService");
+const { generateInvoice } = require("../services/invoiceService");
+const { listReminderCandidates, sendPaymentReminder, ReminderError } = require("../services/reminderService");
+const reports = require("../services/reportService");
 const {
   approveOrder,
   rejectOrder,
@@ -156,6 +166,10 @@ router.get("/dashboard", async (_req, res, next) => {
       recentConversations,
       recentMessages,
       recentOrders,
+      salesSeries: await reports.dailySales(14),
+      statusCounts: await reports.orderStatusCounts(),
+      mediaNeedsReview: await MediaJob.countDocuments({ status: { $in: ["NEEDS_REVIEW", "FAILED"] } }),
+      mediaInProgress: await MediaJob.countDocuments({ status: { $in: ["QUEUED", "PROCESSING"] } }),
     });
   } catch (error) {
     next(error);
@@ -231,6 +245,13 @@ router.post("/products", async (req, res, next) => {
       }
     }
     product = (await Product.findById(product._id)) || product;
+    await audit("PRODUCT_CREATED", {
+      actor: adminName(req),
+      entityType: "Product",
+      entityId: product._id,
+      summary: `Product ${product.name} created at ${price} with stock ${stock}`,
+      details: { price, stock },
+    });
     res.status(201).json(product);
   } catch (error) {
     if (error && error.code === 11000) {
@@ -288,12 +309,33 @@ router.put("/products/:id", async (req, res, next) => {
       updates.reorderLevel = reorderLevel;
     }
 
+    const before = await Product.findById(req.params.id).lean();
     let product = await Product.findByIdAndUpdate(
       req.params.id,
       { $set: updates },
       { new: true, runValidators: true }
     );
     if (!product) return res.status(404).json({ error: "Product not found." });
+    const changes = {};
+    for (const field of ["price", "stock", "isActive", "name", "unit", "reorderLevel"]) {
+      if (updates[field] !== undefined && before && before[field] !== updates[field]) {
+        changes[field] = { from: before[field] ?? null, to: updates[field] };
+      }
+    }
+    if (Object.keys(changes).length) {
+      await audit(
+        changes.price ? "PRODUCT_PRICE_CHANGED" : changes.stock ? "STOCK_ADJUSTED" : "PRODUCT_UPDATED",
+        {
+          actor: adminName(req),
+          entityType: "Product",
+          entityId: product._id,
+          summary: `${product.name}: ${Object.entries(changes)
+            .map(([field, change]) => `${field} ${change.from} -> ${change.to}`)
+            .join(", ")}`,
+          details: changes,
+        }
+      );
+    }
     if (product.isActive) {
       try {
         await reindexProduct(product._id);
@@ -374,6 +416,21 @@ router.post("/orders/:id/approve", async (req, res, next) => {
     if (req.body?.paymentMode !== undefined) options.paymentMode = req.body.paymentMode;
     if (req.body?.creditException) options.creditException = req.body.creditException;
     const result = await approveOrder(req.params.id, approver, {}, options);
+    if (result.approved) {
+      await audit("ORDER_APPROVED", {
+        actor: approver,
+        entityType: "Order",
+        entityId: result.order._id,
+        summary: `Order ${result.order.orderNumber} approved as ${result.order.paymentMode}${
+          result.order.creditApproval?.exception ? " with an over-limit exception" : ""
+        }`,
+        details: {
+          totalAmount: result.order.totalAmount,
+          paymentMode: result.order.paymentMode,
+          exceptionReason: result.order.creditApproval?.reason || null,
+        },
+      });
+    }
     res.json(result);
   } catch (error) {
     if (error instanceof CreditError) return sendCreditError(error, res, next);
@@ -393,6 +450,12 @@ router.post("/orders/:id/reject", async (req, res, next) => {
       req.params.id,
       req.body?.rejectionReason
     );
+    await audit("ORDER_REJECTED", {
+      actor: adminName(req),
+      entityType: "Order",
+      entityId: order._id,
+      summary: `Order ${order.orderNumber} rejected: ${order.approval?.rejectionReason || ""}`,
+    });
     res.json(order);
   } catch (error) {
     if (error.message === "Order not found.") {
@@ -501,6 +564,15 @@ router.post("/customers/:id/payments", async (req, res, next) => {
       recordedBy: adminName(req),
       idempotencyKey: req.body?.idempotencyKey,
     });
+    if (!result.duplicate) {
+      await audit("PAYMENT_RECORDED", {
+        actor: adminName(req),
+        entityType: "Customer",
+        entityId: req.params.id,
+        summary: `Payment of INR ${result.entry.amount} by ${result.entry.paymentMethod}${result.entry.reference ? ` (${result.entry.reference})` : ""}`,
+        details: { transactionId: result.entry._id, balanceAfter: result.entry.balanceAfter },
+      });
+    }
     res.status(result.duplicate ? 200 : 201).json(result);
   } catch (error) {
     sendCreditError(error, res, next);
@@ -520,6 +592,15 @@ router.post("/customers/:id/adjustments", async (req, res, next) => {
       recordedBy: adminName(req),
       idempotencyKey: req.body?.idempotencyKey,
     });
+    if (!result.duplicate) {
+      await audit("CREDIT_ADJUSTMENT", {
+        actor: adminName(req),
+        entityType: "Customer",
+        entityId: req.params.id,
+        summary: `Balance ${String(req.body?.direction).toLowerCase()} of INR ${result.entry.amount}: ${result.entry.notes}`,
+        details: { transactionId: result.entry._id, balanceAfter: result.entry.balanceAfter },
+      });
+    }
     res.status(result.duplicate ? 200 : 201).json(result);
   } catch (error) {
     sendCreditError(error, res, next);
@@ -531,13 +612,19 @@ router.post("/ledger/:id/reverse", async (req, res, next) => {
     if (!mongoose.isValidObjectId(req.params.id)) {
       return res.status(400).json({ error: "Invalid transaction ID." });
     }
-    res.status(201).json(
-      await reversePayment({
-        transactionId: req.params.id,
-        reason: req.body?.reason,
-        recordedBy: adminName(req),
-      })
-    );
+    const result = await reversePayment({
+      transactionId: req.params.id,
+      reason: req.body?.reason,
+      recordedBy: adminName(req),
+    });
+    await audit("PAYMENT_REVERSED", {
+      actor: adminName(req),
+      entityType: "Customer",
+      entityId: result.reversed.customerId,
+      summary: `Payment of INR ${result.reversed.amount} reversed: ${result.reversed.reversalReason}`,
+      details: { transactionId: result.reversed._id },
+    });
+    res.status(201).json(result);
   } catch (error) {
     sendCreditError(error, res, next);
   }
@@ -612,7 +699,9 @@ router.get("/conversations", async (_req, res, next) => {
       const [last, latestOrder, active] = await Promise.all([
         Message.findOne({ customerId: group._id }).sort({ createdAt: -1 }).select("text type direction createdAt").lean(),
         Order.findOne({ customerId: group._id }).sort({ createdAt: -1 }).select("orderNumber status totalAmount").lean(),
-        Conversation.findOne({ customerId: group._id, status: "ACTIVE" }).select("state").lean(),
+        Conversation.findOne({ customerId: group._id, status: "ACTIVE" })
+          .select("state draftItems confirmationRequired confirmationSource pendingClarification orderId")
+          .lean(),
       ]);
       result.push({
         customer,
@@ -621,6 +710,18 @@ router.get("/conversations", async (_req, res, next) => {
         lastMessage: last,
         latestOrder,
         conversationState: active ? active.state : null,
+        awaitingConfirmation: Boolean(active && active.pendingClarification?.kind === "CONFIRM_ORDER"),
+        pendingClarification: active?.pendingClarification?.kind || null,
+        draftItems: active
+          ? (active.draftItems || []).map((item) => ({
+              requestedName: item.requestedName,
+              quantity: item.quantity,
+              unit: item.unit,
+              matchedProduct: item.selectedProductId
+                ? (item.candidates || []).find((c) => String(c.productId) === String(item.selectedProductId))?.productName || "Matched"
+                : null,
+            }))
+          : [],
       });
     }
     res.json(result);
@@ -638,9 +739,22 @@ router.get("/customers/:id/messages", async (req, res, next) => {
     const messages = await Message.find({ customerId: req.params.id })
       .sort({ createdAt: -1 })
       .limit(limit)
-      .select("direction type text caption conversationId createdAt deliveryStatus")
+      .select(
+        "direction type text caption conversationId createdAt deliveryStatus extractedText extractionSource extractionLanguage mediaJobId mimeType processingStatus"
+      )
       .lean();
-    res.json(messages.reverse());
+    const jobIds = messages.map((message) => message.mediaJobId).filter(Boolean);
+    const messageIds = messages.filter((message) => message.type !== "text").map((message) => message._id);
+    const jobs = await MediaJob.find({
+      $or: [{ _id: { $in: jobIds } }, { messageId: { $in: messageIds } }],
+    }).lean();
+    const jobsByMessage = new Map(jobs.map((job) => [String(job.messageId), publicJob(job)]));
+    res.json(
+      messages.reverse().map((message) => ({
+        ...message,
+        mediaJob: jobsByMessage.get(String(message._id)) || null,
+      }))
+    );
   } catch (error) {
     next(error);
   }
@@ -684,14 +798,230 @@ router.put("/customers/:id/credit", async (req, res, next) => {
     if (!Object.keys(updates).length) {
       return res.status(400).json({ error: "No credit profile fields supplied." });
     }
+    const before = await Customer.findById(req.params.id).lean();
     const updated = await Customer.findByIdAndUpdate(
       req.params.id,
       { $set: updates },
       { new: true, runValidators: true }
     );
     if (!updated) return res.status(404).json({ error: "Customer not found." });
+    const changes = Object.fromEntries(
+      Object.entries(updates)
+        .filter(([field, value]) => before && before[field] !== value)
+        .map(([field, value]) => [field, { from: before[field] ?? null, to: value }])
+    );
+    if (Object.keys(changes).length) {
+      await audit("CREDIT_PROFILE_CHANGED", {
+        actor: adminName(req),
+        entityType: "Customer",
+        entityId: updated._id,
+        summary: `Credit profile changed: ${Object.entries(changes).map(([f, c]) => `${f} ${c.from} -> ${c.to}`).join(", ")}`,
+        details: changes,
+      });
+    }
     res.json((await withSummaries([updated.toObject()]))[0]);
   } catch (error) {
+    next(error);
+  }
+});
+
+// ------------------------------------------------------------ media jobs
+
+function publicJob(job) {
+  return {
+    _id: job._id,
+    messageId: job.messageId,
+    status: job.status,
+    attempts: job.attempts,
+    maxAttempts: job.maxAttempts,
+    source: job.source,
+    lastErrorCode: job.lastErrorCode,
+    lastError: job.lastError,
+    createdAt: job.createdAt,
+    updatedAt: job.updatedAt,
+    completedAt: job.completedAt,
+    customerPhone: job.customerPhone,
+    history: (job.history || []).slice(-10),
+    attachments: (job.attachments || []).map((attachment) => ({
+      index: attachment.index,
+      kind: attachment.kind,
+      contentType: attachment.contentType || attachment.declaredContentType,
+      fileSize: attachment.fileSize,
+      status: attachment.status,
+      available: Boolean(attachment.storageName),
+      purgedAt: attachment.purgedAt,
+      errorCode: attachment.errorCode,
+      errorMessage: attachment.errorMessage,
+      extraction: attachment.extraction
+        ? {
+            text: attachment.extraction.text,
+            method: attachment.extraction.method,
+            language: attachment.extraction.language,
+            pages: attachment.extraction.pages,
+            quality: attachment.extraction.quality,
+            warnings: attachment.extraction.warnings,
+            reused: Boolean(attachment.extraction.reusedFromJobId),
+            usage: attachment.extraction.usage,
+          }
+        : null,
+    })),
+  };
+}
+
+router.get("/media-jobs", async (req, res, next) => {
+  try {
+    const filter = {};
+    if (typeof req.query.status === "string" && req.query.status) {
+      filter.status = { $in: req.query.status.split(",").slice(0, 6) };
+    }
+    const jobs = await MediaJob.find(filter).sort({ createdAt: -1 }).limit(100).lean();
+    const phones = [...new Set(jobs.map((job) => job.customerPhone).filter(Boolean))];
+    const customers = await Customer.find({ whatsappPhone: { $in: phones } }).select("name whatsappPhone").lean();
+    const byPhone = new Map(customers.map((customer) => [customer.whatsappPhone, customer]));
+    res.json(jobs.map((job) => ({ ...publicJob(job), customer: byPhone.get(job.customerPhone) || null })));
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post("/media-jobs/:id/retry", async (req, res, next) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) return res.status(400).json({ error: "Invalid job ID." });
+    const job = await retryJob(req.params.id);
+    if (!job) return res.status(404).json({ error: "Media job not found." });
+    await audit("MEDIA_JOB_RETRIED", { actor: adminName(req), entityType: "MediaJob", entityId: job._id, summary: "Media job requeued" });
+    res.json(publicJob(job.toObject()));
+  } catch (error) {
+    if (/can be retried/.test(error.message)) return res.status(409).json({ error: error.message });
+    next(error);
+  }
+});
+
+// Streams stored media to the authenticated dashboard (never the Twilio URL).
+router.get("/media-jobs/:id/attachments/:index", async (req, res, next) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) return res.status(400).json({ error: "Invalid job ID." });
+    const job = await MediaJob.findById(req.params.id).lean();
+    const attachment = job && job.attachments.find((item) => String(item.index) === String(req.params.index));
+    if (!attachment) return res.status(404).json({ error: "Attachment not found." });
+    if (!attachment.storageName) return res.status(410).json({ error: "This file was removed by the retention policy." });
+    const data = await readMedia(attachment.storageName);
+    res.set({
+      "Content-Type": attachment.contentType || "application/octet-stream",
+      "Content-Disposition": "inline",
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "private, no-store",
+      "Content-Security-Policy": "sandbox",
+    });
+    res.send(data);
+  } catch (error) {
+    if (error && error.code === "ENOENT") return res.status(410).json({ error: "The stored file is missing." });
+    next(error);
+  }
+});
+
+// ------------------------------------------------------------ system, settings, audit
+
+router.get("/system/status", async (_req, res, next) => {
+  try {
+    let ai = null;
+    let aiError = null;
+    try {
+      ai = await getAiConfig();
+    } catch (error) {
+      aiError = error.message;
+    }
+    res.json({
+      ai,
+      aiError,
+      worker: workerStatus(),
+      whatsapp: {
+        provider: "Twilio",
+        configured: Boolean(process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN),
+        sandboxMode: process.env.TWILIO_SANDBOX_TEST_MODE === "1",
+        reminderTemplateConfigured: Boolean(process.env.TWILIO_REMINDER_CONTENT_SID),
+      },
+      textOrderConfirmation: process.env.REQUIRE_TEXT_ORDER_CONFIRMATION === "1",
+      auth: { mode: "Single admin API token", rolesEnabled: false },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get("/settings", async (_req, res, next) => {
+  try {
+    res.json(await getBusinessSettings());
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.put("/settings", async (req, res, next) => {
+  try {
+    const updated = await updateBusinessSettings(req.body || {});
+    await audit("SETTINGS_CHANGED", { actor: adminName(req), entityType: "Setting", entityId: "business", summary: "Business settings updated" });
+    res.json(updated);
+  } catch (error) {
+    if (error && error.name === "ValidationError") return res.status(400).json({ error: "One or more settings are invalid." });
+    next(error);
+  }
+});
+
+router.get("/audit", async (req, res, next) => {
+  try {
+    const filter = {};
+    if (typeof req.query.entityId === "string" && req.query.entityId) filter.entityId = req.query.entityId;
+    if (typeof req.query.action === "string" && req.query.action) filter.action = req.query.action;
+    res.json(await AuditLog.find(filter).sort({ createdAt: -1 }).limit(200).lean());
+  } catch (error) {
+    next(error);
+  }
+});
+
+// ------------------------------------------------------------ invoices, reminders, reports
+
+router.get("/orders/:id/invoice.pdf", async (req, res, next) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) return res.status(400).json({ error: "Invalid order ID." });
+    const { pdf, invoiceNumber } = await generateInvoice(req.params.id);
+    res.set({
+      "Content-Type": "application/pdf",
+      "Content-Disposition": `attachment; filename="${invoiceNumber}.pdf"`,
+      "Cache-Control": "private, no-store",
+    });
+    res.send(pdf);
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
+    next(error);
+  }
+});
+
+router.get("/reminders", async (_req, res, next) => {
+  try {
+    res.json(await listReminderCandidates());
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post("/customers/:id/reminder", async (req, res, next) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) return res.status(400).json({ error: "Invalid customer ID." });
+    res.status(201).json(await sendPaymentReminder(req.params.id, { actor: adminName(req) }));
+  } catch (error) {
+    if (error instanceof ReminderError) return res.status(error.status).json({ error: error.message });
+    next(error);
+  }
+});
+
+router.get("/reports/:name", async (req, res, next) => {
+  try {
+    const result = await reports.runReport(req.params.name, req.query);
+    if (!result) return res.status(404).json({ error: "Unknown report." });
+    res.json(result);
+  } catch (error) {
+    if (error.status) return res.status(error.status).json({ error: error.message });
     next(error);
   }
 });

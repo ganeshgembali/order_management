@@ -4,9 +4,7 @@ const { handleIncomingCustomerMessage } = require("../services/customerRegistrat
 const {
   sendTwilioWhatsAppText,
 } = require("../services/twilioWhatsAppService");
-const {
-  downloadTwilioMedia,
-} = require("../services/twilioMediaService");
+const { enqueueMediaJob } = require("../services/mediaJobService");
 const {
   annotateError,
   withProcessingStage,
@@ -130,7 +128,7 @@ async function processTwilioIncomingMessage(
     MessageModel = Message,
     processIncoming = handleIncomingCustomerMessage,
     sendMessage = sendTwilioWhatsAppText,
-    mediaDownloader = downloadTwilioMedia,
+    enqueueJob = enqueueMediaJob,
   } = {}
 ) {
   let savedMessage;
@@ -202,25 +200,18 @@ async function processTwilioIncomingMessage(
   };
 
   try {
-    const downloadedMedia = [];
-    for (const media of parsed.media) {
-      const downloaded = await withProcessingStage("twilio_media_download", () =>
-        mediaDownloader(media.mediaUrl, {
-          expectedContentType: media.contentType,
-        })
+    if (parsed.media.length) {
+      // Media is processed by the durable background worker so the webhook
+      // can acknowledge Twilio immediately.
+      await withProcessingStage("media_job_enqueue", () =>
+        enqueueJob(claimed, parsed)
       );
-      downloadedMedia.push({
-        providerMediaId: media.mediaUrl.split("/").pop().split("?")[0],
-        contentType: downloaded.contentType || media.contentType,
-        fileSize: downloaded.fileSize,
-        downloadedAt: new Date(),
-      });
-    }
-    if (downloadedMedia.length) {
-      claimed.mediaAttachments = downloadedMedia;
-      await withProcessingStage("inbound_media_persistence", () =>
+      claimed.processingStatus = "QUEUED";
+      claimed.processingStartedAt = null;
+      await withProcessingStage("inbound_message_completion", () =>
         claimed.save()
       );
+      return { duplicate: false, queued: true, message: claimed };
     }
 
     await withProcessingStage("customer_order_processing", () =>

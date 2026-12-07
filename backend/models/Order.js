@@ -138,6 +138,14 @@ const orderSchema = new mongoose.Schema(
       enum: ["UNPAID", "PARTIAL", "PAID", "REFUNDED"],
       default: "UNPAID",
     },
+    invoiceNumber: {
+      type: String,
+      default: undefined,
+    },
+    invoiceIssuedAt: {
+      type: Date,
+      default: null,
+    },
     paymentMode: {
       type: String,
       enum: ["CREDIT", "CASH", "UPI", "BANK_TRANSFER", "CHEQUE"],
@@ -215,6 +223,10 @@ const orderSchema = new mongoose.Schema(
 );
 
 orderSchema.index({ status: 1, createdAt: -1 });
+orderSchema.index(
+  { invoiceNumber: 1 },
+  { unique: true, sparse: true, name: "unique_invoice_number" }
+);
 orderSchema.index(
   { originalMessageId: 1, conversationId: 1 },
   { unique: true, name: "one_order_per_source" }

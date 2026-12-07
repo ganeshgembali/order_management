@@ -78,6 +78,7 @@ const conversationSchema = new mongoose.Schema(
         "PRODUCT_CLARIFICATION",
         "STOCK_CHECK",
         "CREDIT_CHECK",
+        "AWAITING_CONFIRMATION",
         "WAITING_APPROVAL",
         "COMPLETED",
         "CANCELLED",
@@ -123,6 +124,7 @@ const conversationSchema = new mongoose.Schema(
             "UNIT",
             "QUANTITY",
             "STOCK",
+            "CONFIRM_ORDER",
             null,
           ],
           default: null,
@@ -152,6 +154,20 @@ const conversationSchema = new mongoose.Schema(
           default: null,
         },
       },
+      default: null,
+    },
+    // Orders read from images, voice notes or PDFs need the customer's
+    // explicit CONFIRM before a pending order is created or changed.
+    confirmationRequired: {
+      type: Boolean,
+      default: false,
+    },
+    confirmationSource: {
+      type: String,
+      default: null,
+    },
+    confirmationSummarySentAt: {
+      type: Date,
       default: null,
     },
     orderId: {
