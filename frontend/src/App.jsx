@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import "./App.css";
-import { API_BASE, API_CONFIGURED, TOKEN_KEY, checkToken, loginErrorMessage, request } from "./api.js";
+import { API_CONFIGURED, SESSION_EXPIRED_MESSAGE, checkSession, clearSession, loadSession, login, loginErrorMessage, logout, request, saveSession } from "./api.js";
 import CustomerDetail from "./components/CustomerDetail.jsx";
 import { ConfirmDialog, Icon, Spinner, ToastProvider, useDismiss, useToast } from "./components/ui.jsx";
 import { BRAND, Logo, LogoMark } from "./components/Brand.jsx";
@@ -14,14 +14,14 @@ import Orders from "./pages/Orders.jsx";
 import Products from "./pages/Products.jsx";
 
 const PAGES = [
-  { key: "dashboard", group: "Overview", icon: "dashboard", label: "Dashboard", subtitle: "Sales, orders, receivables and stock at a glance", component: Dashboard },
-  { key: "orders", group: "Operations", icon: "orders", label: "Orders", subtitle: "Review, approve and track customer orders", component: Orders, badge: "pendingApprovals" },
-  { key: "conversations", group: "Operations", icon: "conversations", label: "WhatsApp Inbox", subtitle: "Messages, photos, voice notes and PDFs by customer", component: Conversations, badge: "mediaNeedsReview" },
-  { key: "products", group: "Operations", icon: "products", label: "Products & Inventory", subtitle: "Catalogue, prices and stock levels", component: Products, badge: "lowStock" },
-  { key: "customers", group: "Finance", icon: "customers", label: "Customers", subtitle: "Accounts, credit terms and history", component: Customers },
-  { key: "credit", group: "Finance", icon: "wallet", label: "Credit & Payments", subtitle: "Receivables, collections and reminders", component: Credit, badge: "overdueAccounts" },
-  { key: "reports", group: "Finance", icon: "reports", label: "Reports", subtitle: "Sales, debt, collections and stock reports", component: Reports },
-  { key: "settings", group: "System", icon: "settings", label: "Settings", subtitle: "Business details, AI models, media queue and audit history", component: Settings },
+  { key: "dashboard", group: "Overview", icon: "dashboard", label: "Business Overview", subtitle: "Sales, orders, money owed to you and stock at a glance", component: Dashboard },
+  { key: "orders", group: "Daily work", icon: "orders", label: "Orders", subtitle: "Review, approve and track customer orders", component: Orders, badge: "pendingApprovals" },
+  { key: "conversations", group: "Daily work", icon: "conversations", label: "Customer Messages", subtitle: "WhatsApp messages, photos, voice notes and PDFs from each customer", component: Conversations, badge: "messagesNeedingAttention" },
+  { key: "products", group: "Daily work", icon: "products", label: "Products & Stock", subtitle: "Your products, prices and stock available", component: Products, badge: "lowStock" },
+  { key: "customers", group: "Money", icon: "customers", label: "Customers", subtitle: "Customer details, credit terms and order history", component: Customers },
+  { key: "credit", group: "Money", icon: "wallet", label: "Payments & Credit", subtitle: "Money owed, payments received and reminders", component: Credit, badge: "overdueAccounts" },
+  { key: "reports", group: "Money", icon: "reports", label: "Reports", subtitle: "Sales, money owed, payments and stock reports", component: Reports },
+  { key: "settings", group: "Workspace", icon: "settings", label: "Settings", subtitle: "Business profile, connections, message attachments and activity history", component: Settings },
 ];
 const GROUPS = [...new Set(PAGES.map((page) => page.group))];
 const pageFromHash = () => {
@@ -29,22 +29,31 @@ const pageFromHash = () => {
   return PAGES.some((page) => page.key === key) ? key : "dashboard";
 };
 
-function Login({ onLogin, initialError }) {
-  const [value, setValue] = useState("");
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function Login({ onLogin, notice }) {
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(initialError || (API_CONFIGURED ? "" : "This build has no backend address. Set VITE_API_BASE_URL and redeploy."));
+  const [touched, setTouched] = useState({});
+  const [error, setError] = useState(API_CONFIGURED ? "" : "Sign-in isn't available right now. Please try again later.");
+
+  const emailError = !email.trim() ? "Enter your email address." : !EMAIL_PATTERN.test(email.trim()) ? "Enter a valid email address, like name@business.com." : "";
+  const passwordError = password ? "" : "Enter your password.";
 
   async function submit(event) {
     event.preventDefault();
-    const candidate = value.trim();
-    if (!candidate) return;
+    setTouched({ email: true, password: true });
+    if (emailError || passwordError || busy) return;
     setBusy(true);
     setError("");
     try {
-      await checkToken(candidate);
-      onLogin(candidate); // stored only after the server accepted it
+      const session = await login(email.trim(), password);
+      onLogin(session);
     } catch (requestError) {
       setError(loginErrorMessage(requestError));
+      setPassword("");
       setBusy(false);
     }
   }
@@ -56,46 +65,84 @@ function Login({ onLogin, initialError }) {
         <div className="login-pitch">
           <h2>{BRAND.tagline}</h2>
           <ul>
-            <li><Icon name="conversations" /> Orders by WhatsApp text, photo, voice note or PDF</li>
-            <li><Icon name="layers" /> Catalogue matching with live price, stock and credit checks</li>
-            <li><Icon name="wallet" /> Credit sales, collections, invoices and reminders</li>
+            <li><Icon name="conversations" /> Take orders from WhatsApp messages, photos, voice notes and PDFs</li>
+            <li><Icon name="layers" /> Every order checked against your products, prices, stock and credit</li>
+            <li><Icon name="wallet" /> Track payments, send invoices and payment reminders</li>
           </ul>
         </div>
         <p className="login-foot">{BRAND.subtitle}</p>
       </section>
       <section className="login-panel">
-        <form className="login-form" onSubmit={submit} noValidate>
+        <form className="login-form" onSubmit={submit} noValidate aria-describedby={error ? "login-error" : undefined}>
           <div className="login-mobile-logo"><Logo /></div>
           <div>
-            <h1>Sign in to TradeFlow AI</h1>
-            <p className="muted">Use the admin API token configured on your backend.</p>
+            <h1>Welcome back</h1>
+            <p className="muted">Sign in to continue to your workspace.</p>
           </div>
-          <label className={`field ${error ? "has-error" : ""}`}>
-            <span>Admin API token</span>
-            <input
-              type="password"
-              value={value}
-              onChange={(event) => { setValue(event.target.value); setError(""); }}
-              autoComplete="off"
-              autoFocus
-              required
-              disabled={busy}
-              aria-invalid={Boolean(error)}
-            />
-            <small>The value of ADMIN_API_TOKEN in backend/.env. It stays in this browser tab only.</small>
+          {notice && !error && <div className="alert-box warn" role="status"><Icon name="clock" /> {notice}</div>}
+          <label className={`field ${touched.email && emailError ? "has-error" : ""}`}>
+            <span>Email address</span>
+            <div className="input-icon">
+              <Icon name="mail" />
+              <input
+                type="email"
+                name="email"
+                inputMode="email"
+                autoComplete="username"
+                placeholder="name@business.com"
+                value={email}
+                onChange={(event) => { setEmail(event.target.value); setError(""); }}
+                onBlur={() => setTouched((value) => ({ ...value, email: true }))}
+                autoFocus
+                required
+                disabled={busy}
+                aria-invalid={Boolean(touched.email && emailError)}
+                aria-describedby={touched.email && emailError ? "email-error" : undefined}
+              />
+            </div>
+            {touched.email && emailError && <small className="field-error" id="email-error">{emailError}</small>}
           </label>
-          {error && <div className="alert-box error" role="alert"><Icon name="alert" /> {error}</div>}
-          <button className="btn btn-primary btn-lg" disabled={busy || !value.trim() || !API_CONFIGURED}>
-            {busy ? <><span className="spinner spinner-inline" aria-hidden="true" /> Checking token...</> : "Sign in"}
+          <label className={`field ${touched.password && passwordError ? "has-error" : ""}`}>
+            <span>Password</span>
+            <div className="input-icon has-action">
+              <Icon name="lock" />
+              <input
+                type={showPassword ? "text" : "password"}
+                name="password"
+                autoComplete="current-password"
+                placeholder="Enter your password"
+                value={password}
+                onChange={(event) => { setPassword(event.target.value); setError(""); }}
+                onBlur={() => setTouched((value) => ({ ...value, password: true }))}
+                required
+                disabled={busy}
+                aria-invalid={Boolean(touched.password && passwordError)}
+                aria-describedby={touched.password && passwordError ? "password-error" : undefined}
+              />
+              <button
+                type="button"
+                className="input-action"
+                onClick={() => setShowPassword((value) => !value)}
+                aria-label={showPassword ? "Hide password" : "Show password"}
+                aria-pressed={showPassword}
+                disabled={busy}
+              >
+                <Icon name={showPassword ? "eyeOff" : "eye"} />
+              </button>
+            </div>
+            {touched.password && passwordError && <small className="field-error" id="password-error">{passwordError}</small>}
+          </label>
+          {error && <div className="alert-box error" role="alert" id="login-error"><Icon name="alert" /> {error}</div>}
+          <button className="btn btn-primary btn-lg" disabled={busy || !API_CONFIGURED}>
+            {busy ? <><span className="spinner spinner-inline" aria-hidden="true" /> Signing in...</> : "Sign in"}
           </button>
-          <p className="muted small login-api">Backend: {API_BASE || "not configured"}</p>
         </form>
       </section>
     </main>
   );
 }
 
-function UserMenu({ onRefresh, onSignOut }) {
+function UserMenu({ email, onRefresh, onSignOut, onSignOutEverywhere }) {
   const [open, setOpen] = useState(false);
   const ref = useRef(null);
   const close = useCallback(() => setOpen(false), []);
@@ -103,13 +150,14 @@ function UserMenu({ onRefresh, onSignOut }) {
   return (
     <div className="menu" ref={ref}>
       <button className="menu-trigger" aria-label="Account menu" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
-        <span className="avatar" aria-hidden="true">A</span>
-        <span className="menu-name">Admin</span>
+        <span className="avatar" aria-hidden="true">{(email || "A").charAt(0).toUpperCase()}</span>
+        <span className="menu-name">{email || "Admin"}</span>
         <Icon name="chevronDown" />
       </button>
       {open && (
         <div className="menu-list" role="menu">
           <button role="menuitem" onClick={() => { close(); onRefresh(); }}><Icon name="refresh" /> Refresh data</button>
+          <button role="menuitem" onClick={() => { close(); onSignOutEverywhere(); }}><Icon name="shield" /> Sign out on all devices</button>
           <button role="menuitem" className="danger" onClick={() => { close(); onSignOut(); }}><Icon name="logout" /> Sign out</button>
         </div>
       )}
@@ -117,7 +165,8 @@ function UserMenu({ onRefresh, onSignOut }) {
   );
 }
 
-function Shell({ token, onLogout }) {
+function Shell({ session, onLogout }) {
+  const { token } = session;
   const [page, setPage] = useState(pageFromHash);
   const [refreshKey, setRefreshKey] = useState(0);
   const [customerId, setCustomerId] = useState(null);
@@ -130,11 +179,18 @@ function Shell({ token, onLogout }) {
   const api = useCallback(
     (path, options) =>
       request(path, { token, ...options }).catch((error) => {
-        if (error.status === 401) onLogout("The server no longer accepts this admin token. Please sign in again.");
+        if (error.status === 401) onLogout(SESSION_EXPIRED_MESSAGE);
         throw error;
       }),
     [token, onLogout]
   );
+  // Signs out automatically when the 12-hour session runs out.
+  useEffect(() => {
+    if (!session.expiresAt) return undefined;
+    const remaining = new Date(session.expiresAt).getTime() - Date.now();
+    const timer = setTimeout(() => onLogout(SESSION_EXPIRED_MESSAGE), Math.max(0, Math.min(remaining, 2147483000)));
+    return () => clearTimeout(timer);
+  }, [session.expiresAt, onLogout]);
   const bump = useCallback(() => setRefreshKey((value) => value + 1), []);
   const go = useCallback((key) => {
     setPage(key);
@@ -161,7 +217,7 @@ function Shell({ token, onLogout }) {
     api("/api/admin/dashboard").then(
       (data) => !cancelled && setBadges({
         pendingApprovals: data.pendingApprovals,
-        mediaNeedsReview: data.mediaNeedsReview,
+        messagesNeedingAttention: Number(data.mediaNeedsReview || 0) + Number(data.productsNeedingReview || 0),
         lowStock: data.lowStockProducts?.length,
         overdueAccounts: data.overdueAccounts,
       }),
@@ -181,7 +237,7 @@ function Shell({ token, onLogout }) {
       <a className="skip-link" href="#main-content">Skip to content</a>
       <aside className="sidebar" aria-label="Main navigation">
         <div className="sidebar-head">
-          <button className="sidebar-brand" onClick={() => go("dashboard")} aria-label={`${BRAND.name} dashboard`}>
+          <button className="sidebar-brand" onClick={() => go("dashboard")} aria-label={`${BRAND.name} business overview`}>
             <LogoMark size={32} />
             <span className="sidebar-brand-text">TradeFlow<b> AI</b></span>
           </button>
@@ -225,7 +281,7 @@ function Shell({ token, onLogout }) {
           </div>
           <div className="topbar-actions">
             <button className="btn btn-ghost hide-sm" onClick={() => { bump(); notify("info", "Data refreshed."); }}><Icon name="refresh" /> Refresh</button>
-            <UserMenu onRefresh={() => { bump(); notify("info", "Data refreshed."); }} onSignOut={() => setConfirmLogout(true)} />
+            <UserMenu email={session.email} onRefresh={() => { bump(); notify("info", "Data refreshed."); }} onSignOut={() => setConfirmLogout(true)} onSignOutEverywhere={() => setConfirmLogout("all")} />
           </div>
         </header>
         <main className="content" id="main-content" tabIndex={-1}>
@@ -236,13 +292,26 @@ function Shell({ token, onLogout }) {
         </main>
       </div>
       {customerId && <CustomerDetail api={api} customerId={customerId} onClose={() => setCustomerId(null)} onChanged={bump} />}
-      {confirmLogout && (
+      {confirmLogout === true && (
         <ConfirmDialog
           title="Sign out of TradeFlow AI?"
-          message="You will need to enter the admin token again to continue."
+          message="You will need your email address and password to sign in again."
           confirmLabel="Sign out"
           onCancel={() => setConfirmLogout(false)}
-          onConfirm={() => onLogout()}
+          onConfirm={() => { logout(token).catch(() => {}); onLogout(); }}
+        />
+      )}
+      {confirmLogout === "all" && (
+        <ConfirmDialog
+          title="Sign out on all devices?"
+          message="Every admin session ends, including this one, for example on a lost phone or a shared computer."
+          confirmLabel="Sign out everywhere"
+          danger
+          onCancel={() => setConfirmLogout(false)}
+          onConfirm={async () => {
+            try { await request("/api/auth/logout-all", { method: "POST", token, body: {} }); } catch { /* signed out locally either way */ }
+            onLogout("You have been signed out on all devices.");
+          }}
         />
       )}
     </div>
@@ -250,54 +319,55 @@ function Shell({ token, onLogout }) {
 }
 
 function Root() {
-  const [token, setToken] = useState(() => sessionStorage.getItem(TOKEN_KEY) || "");
-  const [checking, setChecking] = useState(Boolean(token));
-  const [loginMessage, setLoginMessage] = useState("");
+  const [session, setSession] = useState(loadSession);
+  const [checking, setChecking] = useState(() => Boolean(loadSession()));
+  const [notice, setNotice] = useState("");
 
-  const logout = useCallback((message = "") => {
-    sessionStorage.removeItem(TOKEN_KEY);
-    setToken("");
-    setLoginMessage(message);
+  const signOut = useCallback((message = "") => {
+    clearSession();
+    setSession(null);
+    setChecking(false);
+    setNotice(message);
   }, []);
 
-  // A token left in sessionStorage is re-validated before the dashboard shows.
+  // A session left in this tab is re-checked with the server before the
+  // workspace shows.
   useEffect(() => {
-    if (!token || !checking) return;
+    if (!session || !checking) return undefined;
     let cancelled = false;
-    checkToken(token).then(
+    checkSession(session.token).then(
       () => !cancelled && setChecking(false),
       (error) => {
         if (cancelled) return;
-        setChecking(false);
-        if (error.status === 401 || error.status === 503) logout(loginErrorMessage(error));
-        else { setToken(""); setLoginMessage(error.message); }
+        if (error.status === 401) signOut(SESSION_EXPIRED_MESSAGE);
+        else signOut(loginErrorMessage(error));
       }
     );
     return () => { cancelled = true; };
-  }, [token, checking, logout]);
+  }, [session, checking, signOut]);
 
-  if (token && checking) {
+  if (session && checking) {
     return (
       <main className="boot">
         <Logo />
-        <Spinner variant="spinner" text="Checking your session..." />
+        <Spinner variant="spinner" text="Opening your workspace..." />
       </main>
     );
   }
-  if (!token) {
+  if (!session) {
     return (
       <Login
-        key={loginMessage}
-        initialError={loginMessage}
-        onLogin={(validToken) => {
-          sessionStorage.setItem(TOKEN_KEY, validToken);
-          setLoginMessage("");
-          setToken(validToken);
+        key={notice}
+        notice={notice}
+        onLogin={(next) => {
+          saveSession(next);
+          setNotice("");
+          setSession(next);
         }}
       />
     );
   }
-  return <Shell token={token} onLogout={logout} />;
+  return <Shell session={session} onLogout={signOut} />;
 }
 
 export default function App() {

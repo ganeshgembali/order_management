@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 export function formatMoney(amount) {
   return `₹${Number(amount || 0).toLocaleString("en-IN", {
@@ -25,11 +26,51 @@ export function formatDateTime(value) {
 export const prefersReducedMotion = () =>
   typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 
+// Business-friendly names for the status codes stored in the database. The
+// codes themselves never change; only what the admin reads does.
+export const STATUS_LABELS = {
+  PENDING_APPROVAL: "Awaiting Your Approval",
+  NEEDS_CLARIFICATION: "Needs Clarification",
+  ON_HOLD: "On Hold",
+  APPROVED: "Approved",
+  REJECTED: "Rejected",
+  NO_MATCH: "No Suitable Product Found",
+  AMBIGUOUS: "Product Needs Confirmation",
+  MISMATCH: "Product Needs Confirmation",
+  UNAVAILABLE: "Not Available for Ordering",
+  MATCHED: "Product Found",
+  INACTIVE: "Not Available for Ordering",
+  NOT_LISTED: "Not Available for Ordering",
+  READY: "Ready",
+  UPDATING: "Updating",
+  NEEDS_REVIEW: "Needs Your Review",
+  AWAITING_CONFIRMATION: "Waiting for Customer",
+  WITHIN_LIMIT: "Within Credit Limit",
+  OVER_LIMIT: "Over Credit Limit",
+  CREDIT_DISABLED: "Credit Not Enabled",
+  DUE_SOON: "Due Soon",
+};
+
 const label = (value) =>
+  STATUS_LABELS[value] ||
   String(value || "-")
     .toLowerCase()
     .replace(/_/g, " ")
-    .replace(/^\w/, (character) => character.toUpperCase());
+    .replace(/\b\w/g, (character) => character.toUpperCase());
+
+export const statusLabel = label;
+
+// Message attachment (photo, voice note, PDF) processing states.
+const ATTACHMENT_LABELS = {
+  QUEUED: "Waiting",
+  PROCESSING: "Reading File",
+  COMPLETED: "Done",
+  REUSED: "Done",
+  FAILED: "Could Not Read",
+  NEEDS_REVIEW: "Needs Your Review",
+  AWAITING_CONFIRMATION: "Waiting for Customer",
+};
+export const attachmentStatusLabel = (status) => ATTACHMENT_LABELS[status] || label(status);
 
 const TONES = {
   APPROVED: "success", PAID: "success", ACTIVE: "success", COMPLETED: "success", REGISTERED: "success",
@@ -38,6 +79,9 @@ const TONES = {
   REJECTED: "danger", BLOCKED: "danger", CANCELLED: "danger", OVERDUE: "danger", FAILED: "danger",
   QUEUED: "info", RECEIVED: "info", NEEDS_REVIEW: "orange", REUSED: "success", AWAITING_CONFIRMATION: "info",
   DUE_SOON: "warning", OUTSTANDING: "neutral", RECORDED: "success", REVERSED: "danger",
+  MATCHED: "success", READY: "success", UPDATING: "info", NO_MATCH: "danger", AMBIGUOUS: "orange",
+  MISMATCH: "orange", UNAVAILABLE: "neutral", INACTIVE: "neutral", NOT_LISTED: "neutral",
+  WITHIN_LIMIT: "success", OVER_LIMIT: "danger", CREDIT_DISABLED: "neutral",
 };
 
 export function StatusBadge({ status, text }) {
@@ -162,7 +206,9 @@ export function Modal({ title, subtitle, onClose, children, footer, wide = false
     }
   }
 
-  return (
+  // Rendered at the end of <body> so a dialog opened from inside an animated
+  // or scrolling panel still covers the whole window.
+  return createPortal(
     <div
       className={`overlay overlay-${variant} ${closing ? "is-closing" : ""}`}
       onMouseDown={(event) => event.target === event.currentTarget && requestClose()}
@@ -186,7 +232,8 @@ export function Modal({ title, subtitle, onClose, children, footer, wide = false
         <div className="modal-body">{children}</div>
         {footer && <footer className="modal-foot">{footer}</footer>}
       </section>
-    </div>
+    </div>,
+    document.body
   );
 }
 
@@ -330,6 +377,12 @@ const ICONS = {
   layers: "M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5",
   wallet: "M20 12V8H6a2 2 0 010-4h12v4M4 6v12a2 2 0 002 2h14v-4M18 12a2 2 0 000 4h4v-4z",
   shield: "M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z",
+  eye: "M1 12s4-8 11-8 11 8 11 8-4 8-11 8S1 12 1 12zM12 15a3 3 0 100-6 3 3 0 000 6z",
+  eyeOff: "M17.94 17.94A10.07 10.07 0 0112 20c-7 0-11-8-11-8a18.45 18.45 0 015.06-5.94M9.9 4.24A9.12 9.12 0 0112 4c7 0 11 8 11 8a18.5 18.5 0 01-2.16 3.19M14.12 14.12a3 3 0 11-4.24-4.24M1 1l22 22",
+  mail: "M4 4h16a2 2 0 012 2v12a2 2 0 01-2 2H4a2 2 0 01-2-2V6a2 2 0 012-2zM22 6l-10 7L2 6",
+  lock: "M5 11h14a2 2 0 012 2v7a2 2 0 01-2 2H5a2 2 0 01-2-2v-7a2 2 0 012-2zM7 11V7a5 5 0 0110 0v4",
+  tag: "M20.59 13.41l-7.17 7.17a2 2 0 01-2.83 0L2 12V2h10l8.59 8.59a2 2 0 010 2.82zM7 7h.01",
+  link: "M10 13a5 5 0 007.54.54l3-3a5 5 0 00-7.07-7.07l-1.72 1.71M14 11a5 5 0 00-7.54-.54l-3 3a5 5 0 007.07 7.07l1.71-1.71",
 };
 
 export function Icon({ name, size }) {

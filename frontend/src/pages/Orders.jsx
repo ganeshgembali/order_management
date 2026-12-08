@@ -1,11 +1,68 @@
 import { useMemo, useState } from "react";
 import { ReasonModal } from "../components/CreditModals.jsx";
 import {
-  EmptyState, ErrorState, Field, Icon, Modal, Spinner, StatusBadge, formatDate, formatDateTime, formatMoney, useLoad, useToast,
+  EmptyState, ErrorState, Field, Icon, Modal, Spinner, StatusBadge, formatDate, statusLabel, formatDateTime, formatMoney, useLoad, useToast,
 } from "../components/ui.jsx";
 
 const STATUSES = ["PENDING_APPROVAL", "ON_HOLD", "NEEDS_CLARIFICATION", "APPROVED", "REJECTED", "CANCELLED"];
 const PAYMENT_MODES = [["CREDIT", "Credit (pay later)"], ["CASH", "Cash"], ["UPI", "UPI"], ["BANK_TRANSFER", "Bank transfer"], ["CHEQUE", "Cheque"]];
+const CREDIT_CHECK = {
+  NOT_CHECKED: "Not checked",
+  AVAILABLE: "Within credit limit",
+  INSUFFICIENT: "Over credit limit",
+  NOT_ENABLED: "Credit not enabled",
+  ACCOUNT_RESTRICTED: "Account restricted",
+  FAILED: "Could not check",
+};
+const STOCK_CHECK = { NOT_CHECKED: "Not checked", AVAILABLE: "In stock", INSUFFICIENT: "Not enough stock", FAILED: "Could not check" };
+const PAYMENT_MODE_LABEL = Object.fromEntries(PAYMENT_MODES.map(([value, text]) => [value, text]));
+const SOURCE_LABEL = { WHATSAPP: "WhatsApp", CLIENT_PORTAL: "Customer Portal", ADMIN: "Entered by staff" };
+export const sourceLabel = (source) => SOURCE_LABEL[source || "WHATSAPP"] || source;
+function SourceTag({ source }) {
+  const portal = source === "CLIENT_PORTAL";
+  return <span className={`source-tag ${portal ? "portal" : ""}`}><Icon name={portal ? "products" : "conversations"} /> {sourceLabel(source)}</span>;
+}
+
+function CustomerRequest({ api, order, onDone }) {
+  const request = order.customerRequest;
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState("");
+  const notify = useToast();
+  if (!request || !request.kind) return null;
+  const open = request.status === "OPEN";
+  async function resolve(action) {
+    setBusy(action);
+    try {
+      await api(`/api/admin/orders/${order._id}/customer-request/resolve`, { method: "POST", body: { action, note: note.trim() || undefined } });
+      notify("success", action === "CANCEL_ORDER" ? `${order.orderNumber} cancelled.` : "Request marked as handled.");
+      onDone();
+    } catch (error) {
+      notify("error", error.message);
+      setBusy("");
+    }
+  }
+  return (
+    <div className={`alert-box ${open ? "warn" : "ok"}`} style={{ display: "grid", gap: 8 }}>
+      <strong>
+        {request.kind === "CANCEL" ? "The customer asked to cancel this order" : "The customer asked for a change"}
+        {" "}· {formatDateTime(request.requestedAt)}
+      </strong>
+      {request.message && <span>"{request.message}"</span>}
+      {!open && <span className="small">{request.status === "DECLINED" ? "Declined" : "Handled"} by {request.resolvedBy} on {formatDateTime(request.resolvedAt)}{request.resolutionNote ? `: ${request.resolutionNote}` : ""}</span>}
+      {open && (
+        <>
+          <Field label="Note (kept internal)"><input value={note} onChange={(event) => setNote(event.target.value)} maxLength={500} /></Field>
+          <div className="row-actions">
+            {canReject(order) && <button className="btn btn-danger btn-sm" disabled={Boolean(busy)} onClick={() => resolve("CANCEL_ORDER")}>{busy === "CANCEL_ORDER" ? "Cancelling..." : "Cancel this order"}</button>}
+            <button className="btn btn-sm" disabled={Boolean(busy)} onClick={() => resolve("MARK_HANDLED")}>Mark as handled</button>
+            <button className="btn btn-sm btn-ghost" disabled={Boolean(busy)} onClick={() => resolve("DECLINE")}>Decline</button>
+          </div>
+          <span className="small">For a change, update the order with the customer (for example reject it with a reason so they can order again), then mark the request as handled.</span>
+        </>
+      )}
+    </div>
+  );
+}
 const canApprove = (order) => ["PENDING_APPROVAL", "ON_HOLD"].includes(order.status);
 const canReject = (order) => ["PENDING_APPROVAL", "ON_HOLD", "NEEDS_CLARIFICATION"].includes(order.status);
 
@@ -27,12 +84,11 @@ function ApproveModal({ api, order, onClose, onDone }) {
       const result = await api(`/api/admin/orders/${order._id}/approve`, {
         method: "POST",
         body: {
-          approvedBy: "Dashboard Admin",
           paymentMode,
           ...(overLimit && exception ? { creditException: { reason: reason.trim() } } : {}),
         },
       });
-      notify("success", `${order.orderNumber} approved.${result.notificationFailed ? " The WhatsApp notification could not be sent." : ""}`);
+      notify("success", `${order.orderNumber} approved.${result.notificationFailed ? ` The WhatsApp notification could not be sent.${order.source === "CLIENT_PORTAL" ? " The customer can see the approval in the Customer Portal." : ""}` : ""}`);
       onDone();
     } catch (requestError) {
       setError(requestError.message);
@@ -74,7 +130,7 @@ function ApproveModal({ api, order, onClose, onDone }) {
             Authorize an over-limit credit sale
           </label>
           {exception && (
-            <Field label="Reason (recorded in the audit trail)">
+            <Field label="Reason (saved in Activity History)">
               <textarea value={reason} onChange={(event) => setReason(event.target.value)} maxLength={500} />
             </Field>
           )}
@@ -92,7 +148,7 @@ function ApproveModal({ api, order, onClose, onDone }) {
   );
 }
 
-function OrderDetail({ api, order, onClose, onApprove, onReject }) {
+function OrderDetail({ api, order, onClose, onApprove, onReject, onChanged }) {
   const notify = useToast();
   const [downloading, setDownloading] = useState(false);
   async function downloadInvoice() {
@@ -134,15 +190,23 @@ function OrderDetail({ api, order, onClose, onApprove, onReject }) {
         <div><dt>Customer</dt><dd>{order.customerId?.name || "-"}<div className="muted small">{order.customerId?.whatsappPhone}</div></dd></div>
         <div><dt>Placed</dt><dd>{formatDateTime(order.createdAt)}</dd></div>
         <div><dt>Status</dt><dd><StatusBadge status={order.status} /></dd></div>
-        <div><dt>Payment</dt><dd><StatusBadge status={order.paymentStatus} /> <span className="muted small">{order.paymentMode?.replace("_", " ")}</span></dd></div>
+        <div><dt>Payment</dt><dd><StatusBadge status={order.paymentStatus} /> <span className="muted small">{PAYMENT_MODE_LABEL[order.paymentMode] || ""}</span></dd></div>
+        <div><dt>Ordered through</dt><dd><SourceTag source={order.source} /></dd></div>
       </dl>
+      <CustomerRequest api={api} order={order} onDone={onChanged} />
+      {order.customerNote && <div className="match-reason"><strong>Customer's note:</strong> {order.customerNote}</div>}
       <div className="table-wrap card">
         <table>
-          <thead><tr><th>Product</th><th className="num">Qty</th><th className="num">Unit price</th><th className="num">Subtotal</th></tr></thead>
+          <thead><tr><th>Product</th><th className="num">Quantity</th><th className="num">Unit price</th><th className="num">Subtotal</th></tr></thead>
           <tbody>
             {order.items.map((line) => (
               <tr key={String(line.productId)}>
-                <td>{line.productName}</td>
+                <td>
+                  {line.productName}
+                  {line.requestedName && line.requestedName.trim().toLowerCase() !== String(line.productName).trim().toLowerCase() && (
+                    <div className="muted small">Customer asked for: "{line.requestedName}"</div>
+                  )}
+                </td>
                 <td className="num">{line.quantity} {line.unit}</td>
                 <td className="num">{formatMoney(line.unitPrice)}</td>
                 <td className="num">{formatMoney(line.subtotal)}</td>
@@ -154,12 +218,12 @@ function OrderDetail({ api, order, onClose, onApprove, onReject }) {
       </div>
       <h3>Credit and payment</h3>
       <dl className="kv">
-        <div><dt>Credit check</dt><dd>{(credit.status || "NOT_CHECKED").replace(/_/g, " ").toLowerCase()}</dd></div>
+        <div><dt>Credit check</dt><dd>{CREDIT_CHECK[credit.status || "NOT_CHECKED"] || statusLabel(credit.status)}</dd></div>
         <div><dt>Credit available at order time</dt><dd>{formatMoney(credit.availableCredit)}</dd></div>
         <div><dt>Amount paid</dt><dd>{formatMoney(order.amountPaid)}</dd></div>
         <div><dt>Balance due</dt><dd>{formatMoney(order.status === "APPROVED" && order.paymentMode === "CREDIT" ? order.totalAmount - (order.amountPaid || 0) : 0)}</dd></div>
         <div><dt>Payment due date</dt><dd>{formatDate(order.dueDate)}</dd></div>
-        <div><dt>Stock check</dt><dd>{(order.stockValidation?.status || "-").toLowerCase()}</dd></div>
+        <div><dt>Stock check</dt><dd>{STOCK_CHECK[order.stockValidation?.status] || "-"}</dd></div>
       </dl>
       {approval.heldReason && <div className="alert-box warn">On hold: {approval.heldReason}</div>}
       {approval.rejectionReason && <div className="alert-box error">Rejected: {approval.rejectionReason}</div>}
@@ -180,6 +244,7 @@ export default function Orders({ api, refreshKey, onChanged, openCustomer }) {
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState("");
   const [payment, setPayment] = useState("");
+  const [source, setSource] = useState("");
   const [selected, setSelected] = useState(null);
   const [dialog, setDialog] = useState(null);
   const notify = useToast();
@@ -190,13 +255,14 @@ export default function Orders({ api, refreshKey, onChanged, openCustomer }) {
       (order) =>
         (!status || order.status === status) &&
         (!payment || order.paymentStatus === payment) &&
+        (!source || (order.source || "WHATSAPP") === source) &&
         (!term ||
           order.orderNumber.toLowerCase().includes(term) ||
           (order.customerId?.name || "").toLowerCase().includes(term) ||
           (order.customerId?.whatsappPhone || "").includes(term) ||
           order.items.some((line) => line.productName.toLowerCase().includes(term)))
     );
-  }, [data, search, status, payment]);
+  }, [data, search, status, payment, source]);
 
   const done = () => {
     setDialog(null);
@@ -210,8 +276,8 @@ export default function Orders({ api, refreshKey, onChanged, openCustomer }) {
       <section className="card">
         <div className="card-head">
           <div className="segmented" role="group" aria-label="Filter by status">
-            {[["", "All"], ...STATUSES.map((value) => [value, value.replace(/_/g, " ").toLowerCase()])].map(([value, text]) => (
-              <button key={value || "all"} className={status === value ? "active" : ""} aria-pressed={status === value} onClick={() => setStatus(value)} style={{ textTransform: "capitalize" }}>
+            {[["", "All"], ...STATUSES.map((value) => [value, statusLabel(value)])].map(([value, text]) => (
+              <button key={value || "all"} className={status === value ? "active" : ""} aria-pressed={status === value} onClick={() => setStatus(value)}>
                 {text}
                 <span className="tab-count">{value ? (data || []).filter((order) => order.status === value).length : (data || []).length}</span>
               </button>
@@ -228,6 +294,11 @@ export default function Orders({ api, refreshKey, onChanged, openCustomer }) {
               <option value="PARTIAL">Partially paid</option>
               <option value="PAID">Paid</option>
             </select>
+            <select value={source} onChange={(event) => setSource(event.target.value)} aria-label="Filter by channel">
+              <option value="">All channels</option>
+              <option value="WHATSAPP">WhatsApp</option>
+              <option value="CLIENT_PORTAL">Customer Portal</option>
+            </select>
           </div>
         </div>
         {loading && !data ? <Spinner /> : error ? <ErrorState message={error} onRetry={reload} /> :
@@ -238,7 +309,11 @@ export default function Orders({ api, refreshKey, onChanged, openCustomer }) {
                 <tbody>
                   {orders.map((order) => (
                     <tr key={order._id}>
-                      <td><button className="link nowrap" onClick={() => setSelected(order)}>{order.orderNumber}</button></td>
+                      <td>
+                        <button className="link nowrap" onClick={() => setSelected(order)}>{order.orderNumber}</button>
+                        <div><SourceTag source={order.source} /></div>
+                        {order.customerRequest?.status === "OPEN" && <StatusBadge status="NEEDS_REVIEW" text={order.customerRequest.kind === "CANCEL" ? "Asks to cancel" : "Asks for a change"} />}
+                      </td>
                       <td>
                         {order.customerId ? <button className="link" onClick={() => openCustomer(order.customerId._id)}>{order.customerId.name || order.customerId.whatsappPhone}</button> : "-"}
                         <div className="muted small">{order.customerId?.whatsappPhone}</div>
@@ -249,10 +324,10 @@ export default function Orders({ api, refreshKey, onChanged, openCustomer }) {
                       </td>
                       <td className="num">{formatMoney(order.totalAmount)}</td>
                       <td><StatusBadge status={order.status} />{order.approval?.heldReason && <div className="muted small">{order.approval.heldReason}</div>}</td>
-                      <td><StatusBadge status={order.paymentStatus} /><div className="muted small">{order.paymentMode?.replace("_", " ").toLowerCase()}</div></td>
+                      <td><StatusBadge status={order.paymentStatus} /><div className="muted small">{PAYMENT_MODE_LABEL[order.paymentMode] || ""}</div></td>
                       <td className="small">
-                        {(order.creditValidation?.status || "NOT_CHECKED").replace(/_/g, " ").toLowerCase()}
-                        {order.creditApproval?.exception && <div className="danger-text">exception</div>}
+                        {CREDIT_CHECK[order.creditValidation?.status || "NOT_CHECKED"] || statusLabel(order.creditValidation?.status)}
+                        {order.creditApproval?.exception && <div className="danger-text">Over-limit approved</div>}
                         {order.dueDate && order.paymentStatus !== "PAID" && <div className="muted">due {formatDate(order.dueDate)}</div>}
                       </td>
                       <td className="nowrap">{formatDateTime(order.createdAt)}</td>
@@ -277,13 +352,16 @@ export default function Orders({ api, refreshKey, onChanged, openCustomer }) {
           onClose={() => setSelected(null)}
           onApprove={() => setDialog({ type: "approve", order: selected })}
           onReject={() => setDialog({ type: "reject", order: selected })}
+          onChanged={done}
         />
       )}
       {dialog?.type === "approve" && <ApproveModal api={api} order={dialog.order} onClose={() => setDialog(null)} onDone={done} />}
       {dialog?.type === "reject" && (
         <ReasonModal
           title={`Reject ${dialog.order.orderNumber}`}
-          description="The customer is notified on WhatsApp with this reason. Stock and credit are not changed."
+          description={dialog.order.source === "CLIENT_PORTAL"
+            ? "The customer sees this reason in the Customer Portal (and on WhatsApp when it can be sent). Stock and credit are not changed."
+            : "The customer is notified on WhatsApp with this reason. Stock and credit are not changed."}
           confirmLabel="Reject order"
           danger
           onClose={() => setDialog(null)}

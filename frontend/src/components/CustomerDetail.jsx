@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { AdjustmentModal, CreditProfileModal, PaymentModal, ReasonModal } from "./CreditModals.jsx";
+import PortalAccess from "./PortalAccess.jsx";
 import {
   EmptyState, ErrorState, Icon, Modal, Spinner, StatusBadge, Tabs, formatDate, formatDateTime, formatMoney, useLoad, useToast,
 } from "./ui.jsx";
@@ -61,6 +62,24 @@ export default function CustomerDetail({ api, customerId, onClose, onChanged }) 
     onChanged();
   };
 
+  const [downloading, setDownloading] = useState("");
+  async function downloadInvoice(order) {
+    setDownloading(order._id);
+    try {
+      const blob = await api(`/api/admin/orders/${order._id}/invoice.pdf`, { raw: true });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `invoice-${order.orderNumber}.pdf`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      notify("error", error.message);
+    } finally {
+      setDownloading("");
+    }
+  }
+
   const customer = ledger.data?.customer;
   const summary = ledger.data?.summary;
   const withCredit = customer && { ...customer, credit: summary };
@@ -89,7 +108,7 @@ export default function CustomerDetail({ api, customerId, onClose, onChanged }) 
             label="Customer sections"
             value={tab}
             onChange={setTab}
-            tabs={[["overview", "Credit overview"], ["ledger", "Ledger", ledger.data.entries.length], ["orders", "Orders"], ["chat", "Conversation"]]}
+            tabs={[["overview", "Credit overview"], ["ledger", "Account statement", ledger.data.entries.length], ["orders", "Orders"], ["chat", "Messages"], ["portal", "Customer Portal"]]}
           />
           <div className="tab-panel" key={tab}>
 
@@ -98,14 +117,14 @@ export default function CustomerDetail({ api, customerId, onClose, onChanged }) 
               <dl className="kv">
                 <div><dt>Credit</dt><dd>{summary.creditEnabled ? "Enabled" : "Not enabled"}</dd></div>
                 <div><dt>Credit limit</dt><dd>{formatMoney(summary.creditLimit)}</dd></div>
-                <div><dt>Outstanding</dt><dd>{formatMoney(summary.outstandingAmount)}</dd></div>
+                <div><dt>Amount owed</dt><dd>{formatMoney(summary.outstandingAmount)}</dd></div>
                 <div><dt>Available credit</dt><dd>{formatMoney(summary.availableCredit)}</dd></div>
                 <div><dt>Payment terms</dt><dd>{summary.paymentTermsDays} days</dd></div>
                 <div><dt>Next due date</dt><dd>{formatDate(summary.nextDueDate)}</dd></div>
                 <div><dt>Overdue amount</dt><dd className={summary.isOverdue ? "danger-text" : ""}>{formatMoney(summary.overdueAmount)}</dd></div>
               </dl>
               <div>
-                <div className="small muted">Credit utilization {summary.utilizationPercent}%</div>
+                <div className="small muted">Credit used {summary.utilizationPercent}%</div>
                 <div className={`meter ${summary.utilizationPercent >= 90 ? "hot" : ""}`}><div style={{ width: `${Math.min(100, summary.utilizationPercent)}%` }} /></div>
               </div>
               {!ledger.data.balanceMatchesLedger && (
@@ -130,6 +149,8 @@ export default function CustomerDetail({ api, customerId, onClose, onChanged }) 
             </>
           )}
 
+          {tab === "portal" && <PortalAccess api={api} customer={customer} />}
+
           {tab === "ledger" && <Ledger entries={ledger.data.entries} onReverse={(entry) => setDialog({ reverse: entry })} />}
 
           {tab === "orders" && (
@@ -137,7 +158,7 @@ export default function CustomerDetail({ api, customerId, onClose, onChanged }) 
             !orders.data?.length ? <EmptyState title="No orders yet" /> : (
               <div className="table-wrap">
                 <table>
-                  <thead><tr><th>Order</th><th>Date</th><th>Products</th><th className="num">Total</th><th>Status</th><th>Payment</th></tr></thead>
+                  <thead><tr><th>Order</th><th>Date</th><th>Products</th><th className="num">Total</th><th>Status</th><th>Payment</th><th /></tr></thead>
                   <tbody>
                     {orders.data.map((order) => (
                       <tr key={order._id}>
@@ -147,6 +168,7 @@ export default function CustomerDetail({ api, customerId, onClose, onChanged }) 
                         <td className="num">{formatMoney(order.totalAmount)}</td>
                         <td><StatusBadge status={order.status} /></td>
                         <td><StatusBadge status={order.paymentStatus} /></td>
+                        <td>{order.status === "APPROVED" && <button className="btn btn-sm" onClick={() => downloadInvoice(order)} disabled={downloading === order._id}><Icon name="download" /> {downloading === order._id ? "Preparing..." : "Invoice"}</button>}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -185,7 +207,7 @@ export default function CustomerDetail({ api, customerId, onClose, onChanged }) 
           danger
           onClose={() => setDialog(null)}
           onSubmit={async (reason) => {
-            await api(`/api/admin/ledger/${dialog.reverse._id}/reverse`, { method: "POST", body: { reason, recordedBy: "Dashboard Admin" } });
+            await api(`/api/admin/ledger/${dialog.reverse._id}/reverse`, { method: "POST", body: { reason } });
             notify("success", "Payment reversed.");
             done();
           }}

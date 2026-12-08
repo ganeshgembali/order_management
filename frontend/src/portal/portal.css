@@ -1,0 +1,182 @@
+/* =====================================================================
+   Customer Portal. Same tokens as the admin panel (App.css) with a
+   storefront layout: top navigation on wide screens, a bottom tab bar on
+   phones, light surfaces, navy actions and teal accents.
+   ===================================================================== */
+.portal { min-height: 100vh; background: #f6f8fb; display: flex; flex-direction: column; }
+
+/* ---------------------------------------------------------------- header */
+.portal-header { position: sticky; top: 0; z-index: 20; background: rgba(255, 255, 255, 0.96); backdrop-filter: saturate(1.4) blur(6px); border-bottom: 1px solid var(--border); }
+.portal-header-inner { max-width: 1180px; margin: 0 auto; height: 64px; padding: 0 20px; display: flex; align-items: center; gap: 24px; }
+.portal-brand { display: flex; align-items: center; gap: 10px; text-decoration: none; color: var(--navy-900); font-weight: 650; font-size: 16px; flex: none; }
+.portal-brand b { color: var(--teal-600); font-weight: 650; }
+.portal-nav { display: flex; gap: 2px; flex: 1; min-width: 0; }
+.portal-nav a { position: relative; display: inline-flex; align-items: center; gap: 6px; height: 38px; padding: 0 12px; border-radius: var(--radius); color: var(--text-2); text-decoration: none; font-weight: 550; font-size: 14px; white-space: nowrap; transition: background var(--fast), color var(--fast); }
+.portal-nav a:hover { background: var(--surface-2); color: var(--text); }
+.portal-nav a.active { color: var(--navy-900); background: var(--teal-50); }
+.portal-nav a.active::after { content: ""; position: absolute; left: 12px; right: 12px; bottom: -13px; height: 2px; background: var(--teal-500); border-radius: 2px; }
+.portal-header-end { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.portal-cart-btn { position: relative; display: none; place-items: center; width: 40px; height: 40px; border-radius: var(--radius); color: var(--navy-800); }
+.portal-cart-btn .icon { width: 20px; height: 20px; }
+.portal-count { display: inline-grid; place-items: center; min-width: 19px; height: 19px; padding: 0 5px; border-radius: 999px; background: var(--teal-600); color: #fff; font-size: 11px; font-weight: 700; line-height: 1; }
+.portal-cart-btn .portal-count { position: absolute; top: 2px; right: 0; }
+
+/* ---------------------------------------------------------------- page */
+.portal-main { flex: 1; width: 100%; max-width: 1180px; margin: 0 auto; padding: 24px 20px 48px; outline: none; }
+.portal-page { animation: fade-up 260ms var(--ease) both; display: grid; gap: 16px; align-content: start; }
+.portal-page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.portal-page-head h1 { font-size: 24px; font-weight: 650; letter-spacing: -0.02em; color: var(--navy-900); }
+.portal-page-head p { margin-top: 2px; }
+.portal-back { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); text-decoration: none; font-size: 13.5px; width: max-content; }
+.portal-back:hover { color: var(--text); }
+.portal-back .icon { width: 15px; height: 15px; }
+.portal-grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); gap: 16px; align-items: start; }
+.order-layout { grid-template-columns: minmax(0, 1.6fr) minmax(280px, 1fr); }
+
+/* ---------------------------------------------------------------- home */
+.portal-hero { display: flex; align-items: center; justify-content: space-between; gap: 20px; flex-wrap: wrap; padding: 28px; border-radius: var(--radius-lg); color: #d6deeb; background: var(--navy-900); background-image: radial-gradient(circle at 100% 0, rgba(18, 150, 140, 0.28), transparent 50%), linear-gradient(135deg, var(--navy-900), var(--navy-800)); box-shadow: var(--shadow-sm); }
+.portal-hero h1 { color: #fff; font-size: 26px; font-weight: 650; letter-spacing: -0.02em; margin: 2px 0 6px; }
+.portal-hero p { max-width: 560px; }
+.portal-eyebrow { color: var(--teal-300) !important; font-size: 12.5px; font-weight: 650; letter-spacing: 0.06em; text-transform: uppercase; }
+.btn.portal-hero-cta { background: var(--teal-500); border-color: var(--teal-500); color: #fff; height: 46px; padding: 0 22px; font-size: 15px; font-weight: 650; text-decoration: none; }
+.btn.portal-hero-cta:hover:not(:disabled) { background: var(--teal-600); border-color: var(--teal-600); }
+.portal-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr)); gap: 12px; }
+.portal-stats.inline { gap: 10px; }
+.portal-stat { display: grid; gap: 4px; padding: 16px 18px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow-xs); text-decoration: none; color: inherit; transition: box-shadow var(--fast), transform var(--fast); }
+a.portal-stat:hover { box-shadow: var(--shadow-sm); transform: translateY(-1px); }
+.portal-stat span { color: var(--muted); font-size: 13px; font-weight: 550; }
+.portal-stat strong { font-size: 24px; font-weight: 650; letter-spacing: -0.02em; color: var(--navy-900); font-variant-numeric: tabular-nums; }
+.portal-stat small { color: var(--danger); font-size: 12.5px; }
+.portal-stat.alert strong { color: var(--danger); }
+
+/* ---------------------------------------------------------------- lists */
+.portal-list { list-style: none; margin: 0; padding: 0; }
+.portal-list > li + li { border-top: 1px solid var(--border); }
+.portal-list-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 14px 18px; color: inherit; text-decoration: none; min-width: 0; }
+a.portal-list-row:hover { background: var(--surface-2); }
+.portal-list-row > span:first-child { display: grid; gap: 2px; min-width: 0; }
+.portal-list-row small { color: var(--muted); font-size: 12.5px; }
+.portal-list-items { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.portal-list-end { display: flex; align-items: center; gap: 12px; flex: none; }
+
+/* ---------------------------------------------------------------- catalogue */
+.portal-search .search input { height: 46px; font-size: 15px; border-radius: var(--radius-lg); }
+.portal-cats { gap: 8px; }
+.portal-filter { width: max-content; font-weight: 550; }
+.portal-filter input { width: 18px; height: 18px; }
+.chip-btn { height: 34px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); color: var(--text-2); font-weight: 550; font-size: 13.5px; cursor: pointer; transition: background var(--fast), border-color var(--fast), color var(--fast); }
+.chip-btn:hover { border-color: #b9c3d2; }
+.chip-btn.active { background: var(--navy-800); border-color: var(--navy-800); color: #fff; }
+.chip-btn:focus-visible, .portal-nav a:focus-visible, .portal-tabbar a:focus-visible, .product-card-main:focus-visible, .portal-list-row:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.product-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr)); gap: 14px; }
+.product-card { position: relative; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow-xs); overflow: hidden; transition: box-shadow var(--base), border-color var(--base); }
+.product-card:hover { box-shadow: var(--shadow-md); border-color: var(--border-strong); }
+.product-card-main { display: grid; gap: 4px; align-content: start; flex: 1; padding: 16px 16px 12px; border: 0; background: none; text-align: left; cursor: pointer; color: inherit; }
+.product-card-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-height: 22px; margin-bottom: 4px; }
+.product-cat { font-size: 11.5px; font-weight: 650; letter-spacing: 0.04em; text-transform: uppercase; color: var(--teal-700); }
+.product-card h3 { font-size: 15.5px; font-weight: 650; line-height: 1.3; color: var(--navy-900); }
+.product-pack { font-size: 13px; color: var(--text-2); }
+.product-price { margin-top: 6px; font-size: 19px; font-weight: 700; color: var(--navy-900); font-variant-numeric: tabular-nums; }
+.product-price small { font-size: 12.5px; font-weight: 500; color: var(--muted); }
+.product-card-actions { display: flex; gap: 8px; padding: 0 16px 16px; align-items: center; }
+.product-card-actions .btn { flex: 1; height: 42px; }
+.product-in-cart { display: flex; align-items: center; gap: 5px; padding: 8px 16px; background: var(--teal-50); color: var(--teal-700); font-size: 12.5px; font-weight: 600; border-top: 1px solid var(--teal-100); }
+.product-in-cart .icon { width: 14px; height: 14px; }
+.portal-detail { display: grid; gap: 14px; }
+.portal-detail-qty { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 12px; border-radius: var(--radius); background: var(--surface-2); }
+
+/* Quantity stepper with large touch targets. */
+.qty { display: inline-flex; align-items: stretch; height: 42px; border: 1px solid var(--border-strong); border-radius: var(--radius); overflow: hidden; background: var(--surface); flex: none; }
+.qty button { width: 40px; border: 0; background: var(--surface-2); color: var(--navy-800); font-size: 19px; font-weight: 600; cursor: pointer; }
+.qty button:hover:not(:disabled) { background: var(--teal-50); }
+.qty button:disabled { color: var(--faint); cursor: not-allowed; }
+.qty input[type="number"] { width: 56px; height: 100% !important; border: 0 !important; border-radius: 0 !important; box-shadow: none !important; text-align: center; font-size: 15.5px; font-weight: 650; padding: 0 4px !important; -moz-appearance: textfield; }
+.qty input::-webkit-outer-spin-button, .qty input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.qty:focus-within { border-color: var(--teal-500); box-shadow: 0 0 0 3px rgba(18, 150, 140, 0.16); }
+
+/* ---------------------------------------------------------------- cart */
+.portal-cart { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px; align-items: start; }
+.cart-lines { list-style: none; margin: 0; padding: 0; }
+.cart-lines li { display: flex; justify-content: space-between; align-items: center; gap: 14px; padding: 16px 18px; flex-wrap: wrap; }
+.cart-lines li + li { border-top: 1px solid var(--border); }
+.cart-lines li.unavailable { background: var(--danger-bg); }
+.cart-line-info { display: grid; gap: 2px; min-width: 0; flex: 1 1 220px; }
+.cart-line-info strong { font-size: 15px; color: var(--navy-900); }
+.cart-line-controls { display: flex; align-items: center; gap: 12px; }
+.cart-line-price { display: grid; text-align: right; font-weight: 650; min-width: 96px; font-variant-numeric: tabular-nums; }
+.cart-line-price small { color: var(--muted); font-weight: 500; font-size: 12px; }
+.cart-summary { position: sticky; top: 80px; }
+.cart-summary h2 { font-size: 16px; font-weight: 650; }
+.cart-summary-row { display: flex; justify-content: space-between; gap: 12px; }
+.cart-summary-row.total { padding-top: 10px; border-top: 1px solid var(--border); font-size: 16px; }
+.warn-text { color: var(--warning); }
+
+/* ---------------------------------------------------------------- order timeline */
+.timeline { list-style: none; margin: 0; padding: 0; display: grid; gap: 0; }
+.timeline-step { position: relative; display: flex; gap: 12px; padding-bottom: 18px; }
+.timeline-step:last-child { padding-bottom: 0; }
+.timeline-step:not(:last-child)::before { content: ""; position: absolute; left: 11px; top: 24px; bottom: 0; width: 2px; background: var(--border); }
+.timeline-step.done:not(:last-child)::before { background: var(--teal-300); }
+.timeline-dot { flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; border: 2px solid var(--border-strong); background: var(--surface); color: #fff; }
+.timeline-dot .icon { width: 13px; height: 13px; stroke-width: 2.6; }
+.timeline-step.done .timeline-dot { background: var(--teal-600); border-color: var(--teal-600); }
+.timeline-step.current .timeline-dot { border-color: var(--warning); box-shadow: inset 0 0 0 4px var(--surface), inset 0 0 0 12px var(--warning); }
+.timeline-step.stopped .timeline-dot { background: var(--danger); border-color: var(--danger); }
+.timeline-step > span:last-child { display: grid; gap: 1px; padding-top: 2px; }
+.timeline-step small { color: var(--muted); font-size: 12.5px; }
+.timeline-step.upcoming strong { color: var(--muted); font-weight: 500; }
+
+/* ---------------------------------------------------------------- sign-in */
+.portal-auth { min-height: 100vh; display: grid; place-content: center; justify-items: center; gap: 16px; padding: 32px 16px; background: #f1f4f8; background-image: radial-gradient(circle at 15% 0, rgba(18, 150, 140, 0.10), transparent 40%), radial-gradient(circle at 90% 100%, rgba(19, 38, 74, 0.08), transparent 45%); }
+.portal-auth-card { width: min(420px, calc(100vw - 32px)); display: grid; gap: 6px; padding: 30px 28px; background: var(--surface); border: 1px solid var(--border); border-radius: 16px; box-shadow: var(--shadow-md); animation: fade-up 320ms var(--ease) both; }
+.portal-auth-brand { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; font-weight: 650; font-size: 16px; color: var(--navy-900); }
+.portal-auth-brand b { color: var(--teal-600); }
+.portal-auth-card h1 { font-size: 22px; font-weight: 650; letter-spacing: -0.015em; color: var(--navy-900); }
+.portal-form { display: grid; gap: 16px; margin-top: 16px; }
+.portal-form input:not([type="checkbox"]):not([type="radio"]) { height: 44px; font-size: 15px; }
+.portal-form .btn-lg { width: 100%; height: 46px; }
+.portal-form a.btn, .portal-auth-card > a.btn { text-decoration: none; }
+
+.portal a.btn { text-decoration: none; }
+
+/* ---------------------------------------------------------------- phone tab bar */
+.portal-tabbar { display: none; }
+
+@media (max-width: 960px) {
+  .portal-nav { display: none; }
+  .portal-cart-btn { display: grid; }
+  .portal-main { padding: 18px 14px 96px; }
+  .portal-tabbar { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; position: fixed; left: 0; right: 0; bottom: 0; z-index: 20; height: calc(62px + env(safe-area-inset-bottom)); padding-bottom: env(safe-area-inset-bottom); background: var(--surface); border-top: 1px solid var(--border); box-shadow: 0 -4px 16px rgba(15, 27, 45, 0.06); }
+  .portal-tabbar a { display: grid; justify-items: center; align-content: center; gap: 3px; color: var(--muted); text-decoration: none; font-size: 11.5px; font-weight: 600; }
+  .portal-tabbar a.active { color: var(--navy-900); }
+  .portal-tabbar a.active .portal-tab-icon { background: var(--teal-50); color: var(--teal-700); }
+  .portal-tab-icon { position: relative; display: grid; place-items: center; width: 46px; height: 28px; border-radius: 999px; }
+  .portal-tab-icon .icon { width: 20px; height: 20px; }
+  .portal-tab-icon .portal-count { position: absolute; top: -4px; right: 2px; }
+  .portal-cart { grid-template-columns: 1fr; }
+  .cart-summary { position: static; }
+  .order-layout { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 640px) {
+  .portal-header-inner { padding: 0 14px; gap: 10px; }
+  .portal-signout { padding: 0 8px; }
+  .portal-hero { padding: 22px 18px; }
+  .portal-hero h1 { font-size: 22px; }
+  .btn.portal-hero-cta { width: 100%; }
+  .portal-page-head h1 { font-size: 21px; }
+  .portal-list-row { flex-wrap: wrap; padding: 13px 14px; }
+  .portal-list-end { width: 100%; justify-content: space-between; }
+  .cart-lines li { padding: 14px; }
+  .cart-line-controls { width: 100%; justify-content: space-between; }
+  .product-grid { grid-template-columns: 1fr; }
+  /* One swipeable row of categories, so products show on the first screen. */
+  .portal-cats { flex-wrap: nowrap; overflow-x: auto; margin: 0 -14px; padding: 2px 14px 4px; scrollbar-width: none; }
+  .portal-cats::-webkit-scrollbar { display: none; }
+  .portal-cats .chip-btn { flex: none; }
+  .portal-auth-card { padding: 24px 20px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .portal-page, .portal-auth-card { animation: none; }
+}

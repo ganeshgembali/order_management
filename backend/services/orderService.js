@@ -48,6 +48,95 @@ async function generateOrderNumber() {
   return `${prefix}-${String(counter.seq).padStart(4, "0")}`;
 }
 
+// Checks every requested line against the current catalogue and prices it
+// from the database. Used by every way of creating or changing an order
+// (WhatsApp and the customer portal), so the rules cannot drift apart.
+// Stock is compared with the total requested per product, so the same
+// product on two lines cannot pass a check that one line would fail.
+async function buildOrderLines(matchedItems, { errorPrefix = "" } = {}) {
+  const items = [];
+  const stockDetails = [];
+  const requestedTotals = new Map();
+  const stockByProduct = new Map();
+
+  for (const draftItem of matchedItems) {
+    if (!draftItem.selectedProductId) {
+      throw new Error(`${errorPrefix}An unresolved product cannot create an order.`);
+    }
+    if (!Number.isFinite(Number(draftItem.quantity)) || Number(draftItem.quantity) <= 0) {
+      throw new Error(`${errorPrefix}Every order quantity must be positive.`);
+    }
+    const product = await Product.findById(draftItem.selectedProductId);
+    if (!product || product.isActive !== true) {
+      throw new Error("A selected product does not exist or is inactive.");
+    }
+    if (!unitsMatch(draftItem.unit, product.unit)) {
+      throw new Error("The requested unit is incompatible with the product.");
+    }
+    if (!matchesProductConstraints(draftItem, product)) {
+      throw new Error("The selected product does not match the requested brand or pack size.");
+    }
+    const quantity = Number(draftItem.quantity);
+    const stock = getProductStock(product);
+    const price = getProductPrice(product);
+    if (price === null) {
+      throw new Error("The selected product has no valid price.");
+    }
+    const key = String(product._id);
+    requestedTotals.set(key, (requestedTotals.get(key) || 0) + quantity);
+    stockByProduct.set(key, stock);
+    items.push({
+      productId: product._id,
+      productName: product.name,
+      requestedName: draftItem.requestedName ? String(draftItem.requestedName).slice(0, 200) : null,
+      quantity,
+      unit: product.unit,
+      unitPrice: price,
+      subtotal: quantity * price,
+    });
+    stockDetails.push({
+      productId: product._id,
+      productName: product.name,
+      requestedQuantity: quantity,
+      availableQuantity: stock,
+      sufficient: stock >= quantity,
+    });
+  }
+  for (const detail of stockDetails) {
+    const key = String(detail.productId);
+    if (requestedTotals.get(key) > stockByProduct.get(key)) detail.sufficient = false;
+  }
+  const insufficientStock = stockDetails.some((detail) => !detail.sufficient);
+  const totalAmount = items.reduce((total, item) => total + item.subtotal, 0);
+  return { items, stockDetails, insufficientStock, totalAmount };
+}
+
+// The status a new or changed order starts in, from stock and credit checks.
+// Credit problems put the order on hold; short stock needs clarification.
+function initialOrderState(customer, { totalAmount, insufficientStock, stockDetails }) {
+  const credit = evaluateOrderCredit(customer, totalAmount);
+  const creditExceeded = credit.status !== "AVAILABLE";
+  const status = creditExceeded ? "ON_HOLD" : insufficientStock ? "NEEDS_CLARIFICATION" : "PENDING_APPROVAL";
+  const heldReason = creditExceeded ? credit.reason : null;
+  return {
+    status,
+    heldReason,
+    stockValidation: {
+      status: insufficientStock ? "INSUFFICIENT" : "AVAILABLE",
+      details: stockDetails,
+    },
+    creditValidation: {
+      status: credit.status,
+      availableCredit: credit.availableCredit,
+      details: {
+        creditLimit: credit.creditLimit,
+        outstandingAmount: credit.outstandingAmount,
+        reason: credit.reason,
+      },
+    },
+  };
+}
+
 async function createValidatedOrder({ customer, conversation, originalMessage, matchedItems }) {
   if (!Array.isArray(matchedItems) || matchedItems.length === 0) {
     throw new Error("At least one matched product is required.");
@@ -61,67 +150,10 @@ async function createValidatedOrder({ customer, conversation, originalMessage, m
     return { order: existing, created: false };
   }
 
-  const items = [];
-  const stockDetails = [];
-  let insufficientStock = false;
-
-  for (const draftItem of matchedItems) {
-    if (!draftItem.selectedProductId) {
-      throw new Error("An unresolved product cannot create an order.");
-    }
-    if (!Number.isFinite(Number(draftItem.quantity)) || Number(draftItem.quantity) <= 0) {
-      throw new Error("Every order quantity must be positive.");
-    }
-
-    const product = await Product.findById(draftItem.selectedProductId);
-    if (!product || product.isActive !== true) {
-      throw new Error("A selected product does not exist or is inactive.");
-    }
-    if (!unitsMatch(draftItem.unit, product.unit)) {
-      throw new Error("The requested unit is incompatible with the product.");
-    }
-    if (!matchesProductConstraints(draftItem, product)) {
-      throw new Error("The selected product does not match the requested brand or pack size.");
-    }
-
-    const quantity = Number(draftItem.quantity);
-    const stock = getProductStock(product);
-    const price = getProductPrice(product);
-    if (price === null) {
-      throw new Error("The selected product has no valid price.");
-    }
-    if (stock < quantity) {
-      insufficientStock = true;
-    }
-    const subtotal = quantity * price;
-    items.push({
-      productId: product._id,
-      productName: product.name,
-      quantity,
-      unit: product.unit,
-      unitPrice: price,
-      subtotal,
-    });
-    stockDetails.push({
-      productId: product._id,
-      productName: product.name,
-      requestedQuantity: quantity,
-      availableQuantity: stock,
-      sufficient: stock >= quantity,
-    });
-  }
-
-  const totalAmount = items.reduce((total, item) => total + item.subtotal, 0);
-  const credit = evaluateOrderCredit(customer, totalAmount);
-  const creditExceeded = credit.status !== "AVAILABLE";
-
-  let status = "PENDING_APPROVAL";
-  let heldReason = null;
-  if (insufficientStock) status = "NEEDS_CLARIFICATION";
-  if (creditExceeded) {
-    status = "ON_HOLD";
-    heldReason = credit.reason;
-  }
+  const lines = await buildOrderLines(matchedItems);
+  const { items, totalAmount } = lines;
+  const state = initialOrderState(customer, lines);
+  const { status, heldReason } = state;
 
   let order;
   try {
@@ -134,19 +166,8 @@ async function createValidatedOrder({ customer, conversation, originalMessage, m
       items,
       totalAmount,
       status,
-      stockValidation: {
-        status: insufficientStock ? "INSUFFICIENT" : "AVAILABLE",
-        details: stockDetails,
-      },
-      creditValidation: {
-        status: credit.status,
-        availableCredit: credit.availableCredit,
-        details: {
-          creditLimit: credit.creditLimit,
-          outstandingAmount: credit.outstandingAmount,
-          reason: credit.reason,
-        },
-      },
+      stockValidation: state.stockValidation,
+      creditValidation: state.creditValidation,
       approval: heldReason ? { heldReason, heldAt: new Date() } : {},
     });
   } catch (error) {
@@ -174,6 +195,124 @@ async function createValidatedOrder({ customer, conversation, originalMessage, m
   return { order, created: true };
 }
 
+class OrderRequestError extends Error {
+  constructor(message, status = 400, code = "INVALID_ORDER") {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+const MAX_PORTAL_LINES = 50;
+const MAX_LINE_QUANTITY = 100000;
+
+// Cleans the cart sent by the browser: only product ids and quantities are
+// read; prices, names and totals from the browser are ignored. The same
+// product twice becomes one line.
+function normalizePortalItems(rawItems) {
+  if (!Array.isArray(rawItems) || rawItems.length === 0) {
+    throw new OrderRequestError("Add at least one product to your order.");
+  }
+  if (rawItems.length > MAX_PORTAL_LINES) {
+    throw new OrderRequestError(`An order can have at most ${MAX_PORTAL_LINES} products.`);
+  }
+  const merged = new Map();
+  for (const raw of rawItems) {
+    const productId = raw && typeof raw.productId === "string" ? raw.productId : "";
+    const quantity = Number(raw && raw.quantity);
+    if (!mongoose.isValidObjectId(productId)) throw new OrderRequestError("One of the products could not be found.");
+    if (!Number.isFinite(quantity) || quantity <= 0 || quantity > MAX_LINE_QUANTITY || Math.round(quantity * 1000) !== quantity * 1000) {
+      throw new OrderRequestError("Each quantity must be a positive number.");
+    }
+    merged.set(productId, Math.round(((merged.get(productId) || 0) + quantity) * 1000) / 1000);
+  }
+  return [...merged].map(([productId, quantity]) => ({ productId, quantity }));
+}
+
+// A customer portal order. Uses the same line checks, pricing, stock and
+// credit rules, order numbers and approval workflow as WhatsApp orders; only
+// the origin differs (CLIENT_PORTAL, no conversation or message).
+async function createPortalOrder({ customer, items: rawItems, note = null }) {
+  const requested = normalizePortalItems(rawItems);
+  const products = await Product.find({ _id: { $in: requested.map((line) => line.productId) } });
+  const byId = new Map(products.map((product) => [String(product._id), product]));
+  const matchedItems = [];
+  for (const line of requested) {
+    const product = byId.get(line.productId);
+    if (!product || product.isActive !== true) {
+      throw new OrderRequestError(
+        product ? `${product.name} is currently unavailable. Please remove it from your cart.` : "One of the products is no longer available.",
+        409,
+        "PRODUCT_UNAVAILABLE"
+      );
+    }
+    matchedItems.push({ selectedProductId: product._id, quantity: line.quantity, unit: product.unit, requestedName: null });
+  }
+  let lines;
+  try {
+    lines = await buildOrderLines(matchedItems);
+  } catch (error) {
+    if (/no valid price/.test(error.message)) {
+      throw new OrderRequestError("One of the products can't be ordered online right now.", 409, "PRODUCT_UNAVAILABLE");
+    }
+    if (/does not exist or is inactive/.test(error.message)) {
+      throw new OrderRequestError("One of the products is no longer available.", 409, "PRODUCT_UNAVAILABLE");
+    }
+    throw error;
+  }
+  const state = initialOrderState(customer, lines);
+  const cleanNote = typeof note === "string" && note.trim() ? note.trim().slice(0, 1000) : null;
+  const order = await Order.create({
+    orderNumber: await generateOrderNumber(),
+    customerId: customer._id,
+    conversationId: null,
+    originalMessageId: null,
+    source: "CLIENT_PORTAL",
+    customerNote: cleanNote,
+    items: lines.items,
+    totalAmount: lines.totalAmount,
+    status: state.status,
+    stockValidation: state.stockValidation,
+    creditValidation: state.creditValidation,
+    approval: state.heldReason ? { heldReason: state.heldReason, heldAt: new Date() } : {},
+  });
+  return order;
+}
+
+const OPEN_ORDER_STATUSES = ["PENDING_APPROVAL", "ON_HOLD", "NEEDS_CLARIFICATION"];
+
+// Cancels an order that has not been approved. Stock and credit are only
+// changed on approval, so nothing has to be given back.
+async function cancelPendingOrder(orderId, { by = "Admin", note = null } = {}) {
+  const now = new Date();
+  const order = await Order.findOneAndUpdate(
+    { _id: orderId, status: { $in: OPEN_ORDER_STATUSES } },
+    {
+      $set: {
+        status: "CANCELLED",
+        cancelledAt: now,
+        "customerRequest.status": "DONE",
+        "customerRequest.resolvedAt": now,
+        "customerRequest.resolvedBy": by,
+        "customerRequest.resolutionNote": note,
+      },
+    },
+    { new: true }
+  );
+  if (!order) {
+    const existing = await Order.findById(orderId);
+    if (!existing) throw new OrderRequestError("Order not found.", 404, "NOT_FOUND");
+    throw new OrderRequestError(`Order cannot be cancelled from status ${existing.status}.`, 409, "NOT_CANCELLABLE");
+  }
+  if (!order.customerRequest || !order.customerRequest.kind) {
+    await Order.updateOne({ _id: order._id }, { $unset: { customerRequest: "" } });
+  }
+  if (order.conversationId) {
+    await Conversation.findByIdAndUpdate(order.conversationId, { $set: { state: "COMPLETED", status: "COMPLETED" } });
+  }
+  return (await Order.findById(order._id)) || order;
+}
+
 async function updatePendingOrder({ orderId, customer, conversation, matchedItems }) {
   if (!Array.isArray(matchedItems) || matchedItems.length === 0) {
     throw new Error("At least one matched product is required.");
@@ -188,62 +327,10 @@ async function updatePendingOrder({ orderId, customer, conversation, matchedItem
     throw new Error("Only a pending order can be changed.");
   }
 
-  const items = [];
-  const stockDetails = [];
-  let insufficientStock = false;
-  for (const draftItem of matchedItems) {
-    if (
-      !draftItem.selectedProductId ||
-      !Number.isFinite(Number(draftItem.quantity)) ||
-      Number(draftItem.quantity) <= 0
-    ) {
-      throw new Error("Every pending order item must be resolved.");
-    }
-
-    const product = await Product.findById(draftItem.selectedProductId);
-    if (!product || product.isActive !== true) {
-      throw new Error("A selected product does not exist or is inactive.");
-    }
-    if (
-      !unitsMatch(draftItem.unit, product.unit) ||
-      !matchesProductConstraints(draftItem, product)
-    ) {
-      throw new Error("A selected product no longer matches the request.");
-    }
-
-    const quantity = Number(draftItem.quantity);
-    const stock = getProductStock(product);
-    const price = getProductPrice(product);
-    if (price === null) {
-      throw new Error("The selected product has no valid price.");
-    }
-    if (stock < quantity) insufficientStock = true;
-    items.push({
-      productId: product._id,
-      productName: product.name,
-      quantity,
-      unit: product.unit,
-      unitPrice: price,
-      subtotal: quantity * price,
-    });
-    stockDetails.push({
-      productId: product._id,
-      productName: product.name,
-      requestedQuantity: quantity,
-      availableQuantity: stock,
-      sufficient: stock >= quantity,
-    });
-  }
-
-  const totalAmount = items.reduce((total, item) => total + item.subtotal, 0);
-  const credit = evaluateOrderCredit(customer, totalAmount);
-  const creditExceeded = credit.status !== "AVAILABLE";
-  const status = creditExceeded
-    ? "ON_HOLD"
-    : insufficientStock
-      ? "NEEDS_CLARIFICATION"
-      : "PENDING_APPROVAL";
-  const heldReason = creditExceeded ? credit.reason : null;
+  const lines = await buildOrderLines(matchedItems);
+  const { items, totalAmount } = lines;
+  const state = initialOrderState(customer, lines);
+  const { status, heldReason } = state;
 
   const updatedOrder = await Order.findOneAndUpdate(
     {
@@ -256,19 +343,8 @@ async function updatePendingOrder({ orderId, customer, conversation, matchedItem
         items,
         totalAmount,
         status,
-        stockValidation: {
-          status: insufficientStock ? "INSUFFICIENT" : "AVAILABLE",
-          details: stockDetails,
-        },
-        creditValidation: {
-          status: credit.status,
-          availableCredit: credit.availableCredit,
-          details: {
-            creditLimit: credit.creditLimit,
-            outstandingAmount: credit.outstandingAmount,
-            reason: credit.reason,
-          },
-        },
+        stockValidation: state.stockValidation,
+        creditValidation: state.creditValidation,
         approval: {
           approvedBy: null,
           approvedAt: null,
@@ -321,9 +397,12 @@ async function sendOrderStatusNotification(order, customer, kind, dependencies =
   const conversation = claimed.conversationId
     ? await Conversation.findById(claimed.conversationId)
     : null;
-  const twilioProvider = Boolean(
-    conversation && conversation.provider === "TWILIO"
-  );
+  // Orders without a WhatsApp conversation (customer portal orders) use
+  // Twilio when it is configured. A failed notification never undoes the
+  // approval or rejection; the customer also sees the status in the portal.
+  const twilioProvider = conversation
+    ? conversation.provider === "TWILIO"
+    : Boolean(process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN);
   const rejectionReason =
     claimed.approval && claimed.approval.rejectionReason;
   const messageText =
@@ -646,6 +725,13 @@ async function rejectOrder(orderId, rejectionReason, dependencies = {}) {
 }
 
 module.exports = {
+  OrderRequestError,
+  OPEN_ORDER_STATUSES,
+  buildOrderLines,
+  initialOrderState,
+  normalizePortalItems,
+  createPortalOrder,
+  cancelPendingOrder,
   generateOrderNumber,
   createValidatedOrder,
   updatePendingOrder,

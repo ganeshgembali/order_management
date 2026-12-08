@@ -147,9 +147,13 @@ function escapeRegExp(value) {
   return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+const YES_REPLY = /^(yes|y|ok|okay|haan|ha|han|ji|correct|right|that one|this one|avunu|sare)[.! ]*$/i;
+
 function findCandidateReply(reply, candidates) {
   const normalized = String(reply || "").trim().toLowerCase();
   if (!normalized || !Array.isArray(candidates)) return null;
+  // "Did you mean X?" with one suggestion: "yes" chooses it.
+  if (candidates.length === 1 && YES_REPLY.test(normalized)) return candidates[0];
 
   // Only a bare option number ("2", "2.", "option 2") selects by position, so a
   // quantity inside a sentence ("2 bags of rice") is never read as a choice.
@@ -201,8 +205,11 @@ function draftItemFromExtraction(item) {
     matchScore: null,
     candidates: [],
     packSize: item.packSize ?? null,
+    sourceText: item.sourceText || null,
   };
 }
+
+const DIAGNOSTIC_FIELDS = ["matchStatus", "matchReason", "matchMethod", "searchIndexIssue", "matchCheckedAt", "sourceText", "resolvedBy"];
 
 function copyDraftItem(item) {
   return {
@@ -215,13 +222,47 @@ function copyDraftItem(item) {
     matchScore: item.matchScore ?? null,
     candidates: [...(item.candidates || [])],
     packSize: item.packSize ?? null,
+    ...Object.fromEntries(DIAGNOSTIC_FIELDS.map((field) => [field, item[field] ?? null])),
   };
 }
 
 function formatChoices(candidates) {
   return (candidates || [])
-    .map((candidate, index) => `${index + 1}. ${candidate.productName}`)
+    .map((candidate, index) => {
+      const brand = candidate.brand && !String(candidate.productName).toLowerCase().includes(String(candidate.brand).toLowerCase())
+        ? ` (${candidate.brand})`
+        : "";
+      return `${index + 1}. ${candidate.productName}${brand}`;
+    })
     .join("\n");
+}
+
+function plural(unit, count = 2) {
+  const word = String(unit || "unit");
+  if (count === 1 || /s$/i.test(word)) return word;
+  return /(x|ch|sh)$/i.test(word) ? `${word}es` : `${word}s`;
+}
+
+const CHOOSE_HINT = "Reply with the number to choose, or send a different product name.";
+
+// Short, natural customer messages for each matching outcome.
+function clarificationText(match, item) {
+  const name = item.requestedName;
+  const choices = formatChoices(match.candidates);
+  const top = match.candidates[0] || {};
+  if (match.status === "MISMATCH" && match.reason === "BRAND_MISMATCH") {
+    return `We don't have ${item.brand} ${name}. We do have:\n${choices}\n${CHOOSE_HINT}`;
+  }
+  if (match.status === "MISMATCH" && match.reason === "PACK_SIZE_MISMATCH") {
+    return `We don't have ${name} in ${item.packSize}. Available sizes:\n${choices}\n${CHOOSE_HINT}`;
+  }
+  if (match.status === "MISMATCH" && match.reason === "UNIT_MISMATCH") {
+    return `Which of these do you need? They are sold per ${top.unit}.\n${choices}\n${CHOOSE_HINT}`;
+  }
+  if (match.candidates.length === 1) {
+    return `Did you mean ${top.productName}? Reply yes to confirm, or send a different product name.`;
+  }
+  return `Which ${name} do you need?\n${choices}`;
 }
 
 async function requestClarification({
@@ -231,9 +272,10 @@ async function requestClarification({
   kind,
   itemIndex,
   candidates = [],
+  reason = null,
   text,
 }) {
-  conversation.pendingClarification = { kind, itemIndex, candidates };
+  conversation.pendingClarification = { kind, itemIndex, candidates, reason };
   conversation.state = "PRODUCT_CLARIFICATION";
   conversation.clarificationPrompt = text;
   await withProcessingStage("clarification_persistence", () =>
@@ -302,6 +344,73 @@ async function resolveDraftItems({
       item.candidateProductIds = (match.candidates || []).map(
         (candidate) => candidate.productId
       );
+      item.matchStatus = match.status;
+      item.matchReason = match.reason || null;
+      item.matchMethod = match.method || null;
+      item.searchIndexIssue = Boolean(match.searchIndexIssue);
+      item.matchCheckedAt = new Date();
+
+      if (match.status === "UNAVAILABLE") {
+        // The product exists but cannot be ordered now: say so and carry on
+        // with the rest of the order.
+        const productName = (match.candidates[0] && match.candidates[0].productName) || requestedName;
+        items.splice(index, 1);
+        index -= 1;
+        conversation.pendingClarification = null;
+        await withProcessingStage("unavailable_product_persistence", () => conversation.save());
+        await sendAndSaveText(
+          customer.whatsappPhone,
+          `Sorry, ${productName} is not available for ordering right now.${items.length ? " I'll continue with the other items." : ""}`,
+          customer,
+          conversation,
+          sendText
+        );
+        if (!items.length) {
+          conversation.state = "EXTRACTING_ORDER";
+          await conversation.save();
+          return true;
+        }
+        continue;
+      }
+
+      if (match.status === "MISMATCH" && match.reason === "UNIT_MISMATCH" && match.candidates.length === 1) {
+        // The right product, asked for in a unit it is not sold in: keep the
+        // product and ask for the quantity in its own unit.
+        const candidate = match.candidates[0];
+        // Already on the order as another line: keep one line and ask for
+        // the total, so the same product is never ordered twice by mistake.
+        const sameProduct = items.findIndex(
+          (other, otherIndex) =>
+            otherIndex !== index && other.selectedProductId && String(other.selectedProductId) === String(candidate.productId)
+        );
+        if (sameProduct >= 0) {
+          items.splice(index, 1);
+          const target = sameProduct > index ? sameProduct - 1 : sameProduct;
+          items[target].quantity = null;
+          items[target].unit = candidate.unit;
+          await requestClarification({
+            customer,
+            conversation,
+            sendText,
+            kind: "QUANTITY",
+            itemIndex: target,
+            text: `${candidate.productName} is sold per ${candidate.unit} and is already in your order. How many ${plural(candidate.unit)} do you need in total?`,
+          });
+          return true;
+        }
+        item.selectedProductId = candidate.productId;
+        item.unit = candidate.unit;
+        item.quantity = null;
+        await requestClarification({
+          customer,
+          conversation,
+          sendText,
+          kind: "QUANTITY",
+          itemIndex: index,
+          text: `${candidate.productName} is sold per ${candidate.unit}. How many ${plural(candidate.unit)} do you need?`,
+        });
+        return true;
+      }
 
       if (match.status === "NO_MATCH") {
         await requestClarification({
@@ -317,7 +426,7 @@ async function resolveDraftItems({
         });
         return true;
       }
-      if (match.status === "AMBIGUOUS") {
+      if (match.status === "AMBIGUOUS" || match.status === "MISMATCH") {
         await requestClarification({
           customer,
           conversation,
@@ -325,9 +434,13 @@ async function resolveDraftItems({
           kind: "PRODUCT_VARIANT",
           itemIndex: index,
           candidates: match.candidates,
-          text: `Which ${requestedName} do you need?\n${formatChoices(match.candidates)}`,
+          reason: match.reason,
+          text: clarificationText(match, { requestedName, brand: item.brand, packSize: item.packSize }),
         });
         return true;
+      }
+      if (match.status !== "MATCHED") {
+        throw new Error(`Unexpected product match status ${match.status}.`);
       }
 
       if (
@@ -484,6 +597,7 @@ async function processMatchedDraftItems({
     conversation.save()
   );
   const matchedItems = conversation.draftItems.map((item) => ({
+    requestedName: item.requestedName,
     selectedProductId: item.selectedProductId,
     quantity: item.quantity,
     unit: item.unit,
@@ -991,13 +1105,18 @@ async function handleNonOrderIntent({
             { messageId: message.messageId }
           )
       );
-      if (match.status === "AMBIGUOUS") {
-        const choices = (match.candidates || [])
-          .map(
-            (candidate, index) =>
-              `${index + 1}. ${candidate.productName}`
-          )
-          .join("\n");
+      if (match.status === "UNAVAILABLE") {
+        await sendAndSaveText(
+          customer.whatsappPhone,
+          `Sorry, ${(match.candidates[0] && match.candidates[0].productName) || item.requestedName} is not available for ordering right now.`,
+          customer,
+          conversation,
+          sendText
+        );
+        return;
+      }
+      if ((match.status === "AMBIGUOUS" || match.status === "MISMATCH") && (match.candidates || []).length) {
+        const choices = formatChoices(match.candidates);
         await sendAndSaveText(
           customer.whatsappPhone,
           `Which product do you mean?\n${choices}`,
@@ -1360,8 +1479,19 @@ async function handlePendingClarification({
         "Please choose one of the listed product variants by replying with its number."
       );
     }
+    // The customer chose this exact product, so attributes extracted earlier
+    // (brand, pack size) no longer apply. A different unit means the
+    // quantity must be asked again in the product's own unit.
     draftItem.selectedProductId = candidate.productId;
-    if (!draftItem.unit && candidate.unit) draftItem.unit = candidate.unit;
+    draftItem.brand = null;
+    draftItem.packSize = null;
+    draftItem.matchStatus = "MATCHED";
+    draftItem.matchReason = "CHOSEN_BY_CUSTOMER";
+    draftItem.resolvedBy = "customer";
+    if (candidate.unit && draftItem.unit && !unitsMatch(draftItem.unit, candidate.unit)) {
+      draftItem.quantity = null;
+    }
+    if (candidate.unit) draftItem.unit = candidate.unit;
     return proceed();
   }
 
@@ -1727,7 +1857,9 @@ async function handleIncomingCustomerMessage(
           : [];
         conversation.draftItems = [
           ...previousDrafts,
-          ...extraction.items.map(draftItemFromExtraction),
+          ...extraction.items.map((extracted) =>
+            draftItemFromExtraction({ ...extracted, sourceText: inputText.slice(0, 300) })
+          ),
         ];
         conversation.pendingClarification = null;
         // Orders read from media always need the customer's confirmation.
@@ -1839,4 +1971,4 @@ async function handleIncomingCustomerMessage(
   );
 }
 
-module.exports = { handleIncomingCustomerMessage, hasOrderText, messageInputText };
+module.exports = { handleIncomingCustomerMessage, hasOrderText, messageInputText, processMatchedDraftItems };

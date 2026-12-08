@@ -41,17 +41,32 @@ const draftItemSchema = new mongoose.Schema(
           ref: "Product",
         },
         productName: String,
+        productCode: String,
+        brand: String,
         score: Number,
         price: Number,
         stock: Number,
         unit: String,
         packSize: Number,
+        isActive: Boolean,
+        conflicts: [String],
+        searchReady: Boolean,
       },
     ],
     packSize: {
       type: String,
       default: null,
     },
+    // Matching diagnostics shown to the admin (plain-language reasons are
+    // derived from these in the dashboard).
+    matchStatus: { type: String, default: null },
+    matchReason: { type: String, default: null },
+    matchMethod: { type: String, default: null },
+    searchIndexIssue: { type: Boolean, default: false },
+    matchCheckedAt: { type: Date, default: null },
+    // The customer's own words for this line, kept for review and aliases.
+    sourceText: { type: String, default: null },
+    resolvedBy: { type: String, default: null },
   },
   { _id: false }
 );
@@ -140,11 +155,17 @@ const conversationSchema = new mongoose.Schema(
               ref: "Product",
             },
             productName: String,
+            productCode: String,
+            brand: String,
             score: Number,
             packSize: Number,
             unit: String,
           },
         ],
+        reason: {
+          type: String,
+          default: null,
+        },
         requestedQuantity: {
           type: Number,
           default: null,

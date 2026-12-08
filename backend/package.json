@@ -7,10 +7,11 @@
     "start": "node server.js",
     "dev": "node --watch server.js",
     "test": "node --test",
-    "test:workflow": "node --test --test-concurrency=1 tests/orderWorkflow.integration.test.js tests/mediaWorkflow.integration.test.js",
+    "test:workflow": "node --test --test-concurrency=1 tests/orderWorkflow.integration.test.js tests/mediaWorkflow.integration.test.js tests/portal.integration.test.js",
     "import:sample-catalogue": "node scripts/importSampleCatalogue.js",
     "reindex:products": "node scripts/reindexProducts.js",
-    "migrate:credit": "node scripts/migrateCreditLedger.js"
+    "migrate:credit": "node scripts/migrateCreditLedger.js",
+    "hash-password": "node scripts/hashAdminPassword.js"
   },
   "engines": {
     "node": ">=20"

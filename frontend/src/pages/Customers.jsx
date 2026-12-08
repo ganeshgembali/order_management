@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { PaymentModal } from "../components/CreditModals.jsx";
+import { portalStatusBadge } from "../components/PortalAccess.jsx";
 import { EmptyState, ErrorState, Icon, Spinner, StatusBadge, formatDate, formatMoney, useLoad } from "../components/ui.jsx";
 
 export function dueBadge(credit) {
@@ -57,7 +58,7 @@ export default function Customers({ api, refreshKey, onChanged, openCustomer }) 
           rows.length === 0 ? <EmptyState title={data?.length ? "No customers match" : "No customers yet"}>Customers are added when they first message the WhatsApp number.</EmptyState> : (
             <div className="table-wrap">
               <table>
-                <thead><tr><th>Customer</th><th>Registration</th><th>Credit</th><th className="num">Limit</th><th className="num">Outstanding</th><th className="num">Available</th><th>Terms</th><th>Payment due</th><th /></tr></thead>
+                <thead><tr><th>Customer</th><th>Registration</th><th>Customer Portal</th><th>Credit</th><th className="num">Limit</th><th className="num">Outstanding</th><th className="num">Available</th><th>Terms</th><th>Payment due</th><th /></tr></thead>
                 <tbody>
                   {rows.map((customer) => (
                     <tr key={customer._id}>
@@ -66,6 +67,7 @@ export default function Customers({ api, refreshKey, onChanged, openCustomer }) 
                         <div className="muted small">{customer.whatsappPhone}</div>
                       </td>
                       <td><StatusBadge status={customer.registrationStatus} /></td>
+                      <td>{portalStatusBadge(customer.portal?.status)}</td>
                       <td>
                         {customer.credit.creditEnabled ? <StatusBadge status="ACTIVE" text="Enabled" /> : <StatusBadge status="NEUTRAL" text="Not enabled" />}
                         {customer.credit.accountStatus !== "ACTIVE" && <div><StatusBadge status={customer.credit.accountStatus} /></div>}

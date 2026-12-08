@@ -1,6 +1,8 @@
 import base64
 import binascii
+import hmac
 import json
+import os
 import re
 from contextlib import asynccontextmanager
 from typing import AsyncIterator, Literal
@@ -324,8 +326,57 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     close_sie_client()
 
 
-app = FastAPI(title="Order Management AI Service", lifespan=lifespan)
+# The interactive API docs are off: every route except /health needs the key.
+app = FastAPI(
+    title="Order Management AI Service",
+    lifespan=lifespan,
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+)
 logger = logging.getLogger("ai_service")
+
+SERVICE_KEY_HEADER = "x-service-key"
+PUBLIC_PATHS = {"/health"}
+MIN_SERVICE_KEY_LENGTH = 32
+
+
+def configured_service_key() -> str:
+    return os.getenv("AI_SERVICE_API_KEY", "").strip()
+
+
+@app.middleware("http")
+async def require_service_key(request: Request, call_next):
+    """Only the TradeFlow backend may call the AI service.
+
+    The backend sends AI_SERVICE_API_KEY in the X-Service-Key header. /health
+    stays public for the hosting platform's health checks. Without a
+    configured key every other route is refused, so a deployment that forgot
+    the key is closed rather than open.
+    """
+    if request.url.path in PUBLIC_PATHS:
+        return await call_next(request)
+    expected = configured_service_key()
+    if len(expected) < MIN_SERVICE_KEY_LENGTH:
+        return JSONResponse(
+            status_code=503,
+            content={"detail": {
+                "code": "SERVICE_KEY_NOT_CONFIGURED",
+                "retryable": False,
+                "message": "The AI service access key is not configured.",
+            }},
+        )
+    received = request.headers.get(SERVICE_KEY_HEADER, "")
+    if not hmac.compare_digest(received.encode("utf-8"), expected.encode("utf-8")):
+        return JSONResponse(
+            status_code=401,
+            content={"detail": {
+                "code": "UNAUTHORIZED",
+                "retryable": False,
+                "message": "A valid service key is required.",
+            }},
+        )
+    return await call_next(request)
 
 
 @app.exception_handler(Exception)

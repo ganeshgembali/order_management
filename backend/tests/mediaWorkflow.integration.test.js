@@ -30,6 +30,7 @@ process.env.MEDIA_STORAGE_DIR = mediaDir;
 process.env.MEDIA_JOB_RETRY_BASE_MS = "10";
 
 const Customer = require("../models/Customer");
+const { useAdminSession } = require("./helpers/adminSession");
 const Conversation = require("../models/Conversation");
 const Message = require("../models/Message");
 const Order = require("../models/Order");
@@ -668,10 +669,9 @@ describe("isolated multimodal order workflow", { skip: !enabled }, () => {
     });
   });
   describe("admin API for media, reports, invoices, reminders and audit", () => {
-    const TOKEN = "media-test-admin-token";
-    async function api(pathname, { method = "GET", body, raw = false, token = TOKEN } = {}) {
-      const previous = process.env.ADMIN_API_TOKEN;
-      process.env.ADMIN_API_TOKEN = TOKEN;
+    async function api(pathname, { method = "GET", body, raw = false, token } = {}) {
+      const session = await useAdminSession();
+      if (token === undefined) token = session.token;
       const server = require("../server").listen(0);
       try {
         const response = await fetch(`http://127.0.0.1:${server.address().port}/api/admin${pathname}`, {
@@ -683,8 +683,7 @@ describe("isolated multimodal order workflow", { skip: !enabled }, () => {
         return { status: response.status, body: payload, headers: response.headers };
       } finally {
         await new Promise((resolve) => server.close(resolve));
-        if (previous === undefined) delete process.env.ADMIN_API_TOKEN;
-        else process.env.ADMIN_API_TOKEN = previous;
+        session.restore();
       }
     }
     const notify = { sendTwilioWhatsAppText: async (to, body) => ({ sid: (await sendTwilio(to, body)).sid }) };

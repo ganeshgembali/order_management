@@ -12,6 +12,12 @@ const orderItemSchema = new mongoose.Schema(
       required: true,
       trim: true,
     },
+    // The customer's own wording for this line (shown in order review).
+    requestedName: {
+      type: String,
+      default: null,
+      trim: true,
+    },
     quantity: {
       type: Number,
       required: true,
@@ -38,9 +44,10 @@ const orderItemSchema = new mongoose.Schema(
 
 const orderSchema = new mongoose.Schema(
   {
+    // Where the order came from. Existing orders keep "WHATSAPP".
     source: {
       type: String,
-      enum: ["WHATSAPP", "ADMIN"],
+      enum: ["WHATSAPP", "ADMIN", "CLIENT_PORTAL"],
       default: "WHATSAPP",
     },
     orderNumber: {
@@ -60,10 +67,40 @@ const orderSchema = new mongoose.Schema(
       ref: "Conversation",
       default: null,
     },
+    // The WhatsApp message the order came from. Portal orders have none.
     originalMessageId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Message",
-      required: true,
+      default: null,
+      required: function requiredForWhatsApp() {
+        return this.source === "WHATSAPP";
+      },
+    },
+    // Note the customer added when ordering from the portal.
+    customerNote: {
+      type: String,
+      default: null,
+      trim: true,
+      maxlength: 1000,
+    },
+    // A cancellation or change the customer asked for from the portal. It is
+    // only a request: the admin decides what happens.
+    customerRequest: {
+      kind: {
+        type: String,
+        enum: ["CANCEL", "CHANGE"],
+        default: undefined,
+      },
+      message: { type: String, default: null, trim: true, maxlength: 1000 },
+      status: { type: String, enum: ["OPEN", "DONE", "DECLINED"], default: undefined },
+      requestedAt: { type: Date, default: null },
+      resolvedAt: { type: Date, default: null },
+      resolvedBy: { type: String, default: null },
+      resolutionNote: { type: String, default: null, trim: true, maxlength: 500 },
+    },
+    cancelledAt: {
+      type: Date,
+      default: null,
     },
     stockValidation: {
       status: {
@@ -227,9 +264,17 @@ orderSchema.index(
   { invoiceNumber: 1 },
   { unique: true, sparse: true, name: "unique_invoice_number" }
 );
+orderSchema.index({ customerId: 1, createdAt: -1 });
+// One order per WhatsApp message. Orders without a message (portal orders)
+// are not part of this index. Replaces the older "one_order_per_source"
+// index, which is dropped on startup (see config/migrations.js).
 orderSchema.index(
   { originalMessageId: 1, conversationId: 1 },
-  { unique: true, name: "one_order_per_source" }
+  {
+    unique: true,
+    name: "one_order_per_whatsapp_message",
+    partialFilterExpression: { originalMessageId: { $type: "objectId" } },
+  }
 );
 
 module.exports = mongoose.models.Order || mongoose.model("Order", orderSchema);

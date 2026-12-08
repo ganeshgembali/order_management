@@ -29,6 +29,7 @@ const { after, before, beforeEach, describe, test } = require("node:test");
 const mongoose = require("mongoose");
 
 const Customer = require("../models/Customer");
+const { useAdminSession } = require("./helpers/adminSession");
 const Conversation = require("../models/Conversation");
 const Message = require("../models/Message");
 const Order = require("../models/Order");
@@ -1139,14 +1140,13 @@ describe("isolated order workflow", { skip: !enabled }, () => {
 
   describe("priority 5: admin API used by the dashboard", () => {
     async function adminGet(path, { method = "GET", body } = {}) {
-      const previousToken = process.env.ADMIN_API_TOKEN;
-      process.env.ADMIN_API_TOKEN = "workflow-test-admin-token";
+      const session = await useAdminSession();
       const server = require("../server").listen(0);
       try {
         const response = await fetch(`http://127.0.0.1:${server.address().port}/api/admin${path}`, {
           method,
           headers: {
-            Authorization: "Bearer workflow-test-admin-token",
+            Authorization: `Bearer ${session.token}`,
             ...(body ? { "Content-Type": "application/json" } : {}),
           },
           ...(body ? { body: JSON.stringify(body) } : {}),
@@ -1154,8 +1154,7 @@ describe("isolated order workflow", { skip: !enabled }, () => {
         return { status: response.status, body: await response.json() };
       } finally {
         await new Promise((resolve) => server.close(resolve));
-        if (previousToken === undefined) delete process.env.ADMIN_API_TOKEN;
-        else process.env.ADMIN_API_TOKEN = previousToken;
+        session.restore();
       }
     }
 
@@ -1267,6 +1266,170 @@ describe("isolated order workflow", { skip: !enabled }, () => {
       assert.equal(noReason.status, 400);
       const rejected = await adminGet(`/orders/${pending._id}/reject`, { method: "POST", body: { rejectionReason: "Out of stock soon" } });
       assert.equal(rejected.status, 200);
+    });
+
+    test("conversations show why a product was not found, with the customer's wording", async () => {
+      overrides.set("5 bags of kala chana", order([item("kala chana", 5, "bags", { sourceText: "5 bags of kala chana" })]));
+      const [reply] = await say(ALICE, "5 bags of kala chana");
+      assert.match(reply.text, /could not find a catalogue product for "kala chana"/);
+
+      const [row] = (await adminGet("/conversations")).body;
+      const [line] = row.draftItems;
+      assert.equal(line.index, 0);
+      assert.equal(line.requestedName, "kala chana");
+      assert.equal(line.matchStatus, "NO_MATCH");
+      assert.equal(line.selectedProductId, null);
+      assert.equal(row.pendingClarification, "PRODUCT_NAME");
+      assert.equal((await adminGet("/dashboard")).body.productsNeedingReview, 1);
+      assert.equal(typeof (await adminGet("/dashboard")).body.productSearch.active, "number");
+    });
+
+    test("admin choosing the product sends the customer a summary to CONFIRM and can save the wording", async () => {
+      const { resolveDraftItem } = require("../services/matchReviewService");
+      await say(ALICE, "5 bags of unobtainium");
+      const alice = await customerOf(ALICE);
+      const rice = await productByCode("RICE-SM-25");
+      const before = sent.length;
+
+      const result = await resolveDraftItem({
+        customerId: alice._id,
+        itemIndex: 0,
+        productId: rice._id,
+        rememberName: true,
+        actor: "Owner",
+        deps: { sendText, matchItem: deps.matchExtractedItem },
+      });
+
+      assert.equal(result.alias.saved, true);
+      assert.ok((await productByCode("RICE-SM-25")).aliases.includes("unobtainium"));
+      const summary = sent.slice(before);
+      assert.equal(summary.length, 1);
+      assert.equal(summary[0].to, ALICE);
+      assert.match(summary[0].text, /Sona Masoori Rice 25kg Bag/);
+      assert.match(summary[0].text, /CONFIRM/);
+      assert.equal((await ordersOf(ALICE)).length, 0, "no order until the customer confirms");
+      const conversation = await Conversation.findOne({ customerId: alice._id, status: "ACTIVE" });
+      assert.equal(conversation.pendingClarification.kind, "CONFIRM_ORDER");
+      assert.equal(conversation.draftItems[0].resolvedBy, "Owner");
+
+      await say(ALICE, "CONFIRM");
+      const [created] = await ordersOf(ALICE);
+      assert.equal(created.status, "PENDING_APPROVAL", "still waits for admin approval");
+      assert.equal(created.items[0].requestedName, "unobtainium");
+    });
+
+    test("saving the customer's wording is refused when it is another product's name", async () => {
+      const { resolveDraftItem } = require("../services/matchReviewService");
+      await say(ALICE, "5 bags of unobtainium");
+      const alice = await customerOf(ALICE);
+      const conversation = await Conversation.findOne({ customerId: alice._id, status: "ACTIVE" });
+      conversation.draftItems[0].requestedName = "maggi";
+      await conversation.save();
+      const rice = await productByCode("RICE-SM-25");
+      const result = await resolveDraftItem({
+        customerId: alice._id,
+        itemIndex: 0,
+        productId: rice._id,
+        rememberName: true,
+        deps: { sendText, matchItem: deps.matchExtractedItem },
+      });
+      assert.equal(result.alias.saved, false);
+      assert.match(result.alias.reason, /already a name of Maggi/);
+      assert.ok(!(await productByCode("RICE-SM-25")).aliases.includes("maggi"));
+    });
+
+    test("choosing a product already on the order merges the lines instead of duplicating", async () => {
+      const { resolveDraftItem } = require("../services/matchReviewService");
+      await say(ALICE, "2 bags basmati rice, 7 bags mystery grain and 3 boxes maggi");
+      const alice = await customerOf(ALICE);
+      const before = await Conversation.findOne({ customerId: alice._id, status: "ACTIVE" });
+      const index = before.draftItems.findIndex((line) => line.requestedName === "mystery grain");
+      assert.ok(index > 0);
+      const rice = await productByCode("RICE-BAS-25");
+      await resolveDraftItem({
+        customerId: alice._id,
+        itemIndex: index,
+        productId: rice._id,
+        expectedName: "mystery grain",
+        deps: { sendText, matchItem: deps.matchExtractedItem },
+      });
+      const after = await Conversation.findOne({ customerId: alice._id, status: "ACTIVE" });
+      const riceLines = after.draftItems.filter((line) => String(line.selectedProductId) === String(rice._id));
+      assert.equal(riceLines.length, 1);
+      assert.equal(riceLines[0].quantity, 7);
+      assert.equal(after.pendingClarification.kind, "CONFIRM_ORDER");
+    });
+
+    test("editing a product refreshes its search: found by the new name at once, index ready after the refresh", async () => {
+      const { refreshProductSearchIndex } = require("../services/productService");
+      const sona = await productByCode("RICE-SM-25");
+      // The AI service is not running here, so the immediate update fails and
+      // the product is left for the background refresh, as in an outage.
+      const edited = await adminGet(`/products/${sona._id}`, { method: "PUT", body: { aliases: ["sona masoori", "ponni rice"] } });
+      assert.equal(edited.status, 200);
+      const listed = (await adminGet("/products")).body.find((product) => product.productCode === "RICE-SM-25");
+      assert.notEqual(listed.searchStatus, "READY", "the old index no longer matches the product");
+      assert.ok(listed.aliases.includes("ponni rice"));
+
+      overrides.set("8 bags ponni rice", order([item("ponni rice", 8, "bags")]));
+      const [reply] = await say(ALICE, "8 bags ponni rice");
+      assert.match(reply.text, /Sona Masoori Rice 25kg Bag/, "text search finds the new name without the index");
+
+      const vector = Array.from({ length: 1024 }, (_, index) => (index === 3 ? 1 : 0));
+      const summary = await refreshProductSearchIndex({
+        now: Date.now() + 2 * 3600 * 1000,
+        dependencies: { embed: async () => ({ embedding: vector, dimensions: 1024 }) },
+      });
+      assert.ok(summary.refreshed >= 1, JSON.stringify(summary));
+      const after = (await adminGet("/products")).body.find((product) => product.productCode === "RICE-SM-25");
+      assert.equal(after.searchStatus, "READY");
+      assert.equal(after.embedding, undefined, "the admin product list never returns embeddings");
+    });
+
+    test("a remembered name is refused when it is too general or too close to another product", async () => {
+      const { saveAlias } = require("../services/matchReviewService");
+      const sona = await productByCode("RICE-SM-25");
+      const general = await saveAlias(sona, "rice");
+      assert.equal(general.saved, false);
+      assert.match(general.reason, /too general/);
+      const close = await saveAlias(sona, "basmati rice 25kg");
+      assert.equal(close.saved, false);
+      assert.match(close.reason, /already a name of|too close to/);
+      const fine = await saveAlias(sona, "ponni chawal");
+      assert.equal(fine.saved, true);
+      assert.ok((await productByCode("RICE-SM-25")).aliases.includes("ponni chawal"));
+    });
+
+    test("a product already in the order, asked for again in the wrong unit, stays one line", async () => {
+      overrides.set("12 bottles sunflower oil and 5 tins sunflower oil", order([item("sunflower oil", 12, "bottles"), item("sunflower oil", 5, "tins")]));
+      const replies = await say(ALICE, "12 bottles sunflower oil and 5 tins sunflower oil");
+      assert.match(replies.at(-1).text, /Sunflower Oil 1L Bottle is sold per bottle and is already in your order\. How many bottles do you need in total\?/);
+      const alice = await customerOf(ALICE);
+      const conversation = await Conversation.findOne({ customerId: alice._id, status: "ACTIVE" });
+      const oilLines = conversation.draftItems.filter((line) => /sunflower/i.test(line.requestedName));
+      assert.equal(oilLines.length, 1);
+      assert.equal(oilLines[0].quantity, null);
+      assert.equal(conversation.pendingClarification.kind, "QUANTITY");
+      assert.equal(await Order.countDocuments({ customerId: alice._id }), 0);
+    });
+
+    test("resolve endpoint validates input and refuses inactive products", async () => {
+      await say(ALICE, "5 bags of unobtainium");
+      const alice = await customerOf(ALICE);
+      const rice = await productByCode("RICE-SM-25");
+      assert.equal((await adminGet(`/conversations/bad/items/0/resolve`, { method: "POST", body: { productId: rice._id } })).status, 400);
+      assert.equal((await adminGet(`/conversations/${alice._id}/items/0/resolve`, { method: "POST", body: { productId: "x" } })).status, 400);
+      assert.equal((await adminGet(`/conversations/${alice._id}/items/9/resolve`, { method: "POST", body: { productId: rice._id, requestedName: "unobtainium" } })).status, 404);
+      assert.equal((await adminGet(`/conversations/${alice._id}/items/0/resolve`, { method: "POST", body: { productId: rice._id } })).status, 400, "the line wording is required");
+      const stale = await adminGet(`/conversations/${alice._id}/items/0/resolve`, { method: "POST", body: { productId: rice._id, requestedName: "something else" } });
+      assert.equal(stale.status, 409, "lines that changed are never resolved");
+      assert.match(stale.body.error, /changed/);
+      await Product.updateOne({ _id: rice._id }, { $set: { isActive: false } });
+      const inactive = await adminGet(`/conversations/${alice._id}/items/0/resolve`, { method: "POST", body: { productId: rice._id, requestedName: "unobtainium" } });
+      assert.equal(inactive.status, 409);
+      assert.match(inactive.body.error, /not available for ordering/);
+      const bob = await customerOf(BOB);
+      assert.equal((await adminGet(`/conversations/${bob._id}/items/0/resolve`, { method: "POST", body: { productId: rice._id, requestedName: "unobtainium" } })).status, 404);
     });
   });
 });
