@@ -6,6 +6,12 @@ const Conversation = require("../models/Conversation");
 const Order = require("../models/Order");
 const CreditTransaction = require("../models/CreditTransaction");
 const MediaJob = require("../models/MediaJob");
+const AuthSession = require("../models/AuthSession");
+const LoginThrottle = require("../models/LoginThrottle");
+const CustomerAccount = require("../models/CustomerAccount");
+const PortalInvitation = require("../models/PortalInvitation");
+const PortalOrderRequest = require("../models/PortalOrderRequest");
+const { runMigrations } = require("./migrations");
 
 async function connectDatabase() {
   const mongoUri = process.env.MONGO_URI || process.env.MONGODB_URI;
@@ -16,6 +22,8 @@ async function connectDatabase() {
   }
 
   await mongoose.connect(mongoUri);
+  // Index changes run before the models build their indexes.
+  await runMigrations();
   await Promise.all([
     CreditTransaction.init(),
     MediaJob.init(),
@@ -24,6 +32,11 @@ async function connectDatabase() {
     Message.init(),
     Conversation.init(),
     Order.init(),
+    AuthSession.init(),
+    LoginThrottle.init(),
+    CustomerAccount.init(),
+    PortalInvitation.init(),
+    PortalOrderRequest.init(),
   ]);
   console.log("MongoDB connected");
   return mongoose.connection;

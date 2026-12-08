@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { StatusBadge } from "./ui.jsx";
+import { StatusBadge, attachmentStatusLabel } from "./ui.jsx";
 
 const METHOD_LABEL = {
   ocr: "OCR text",
@@ -55,7 +55,7 @@ export function MediaDetails({ api, job }) {
   return (
     <div className="media-details">
       <div className="toolbar small">
-        <StatusBadge status={job.status} />
+        <StatusBadge status={job.status} text={attachmentStatusLabel(job.status)} />
         {job.lastErrorCode && <span className="danger-text">{job.lastErrorCode.replace(/_/g, " ").toLowerCase()}</span>}
         <span className="muted">attempt {job.attempts}/{job.maxAttempts}</span>
       </div>

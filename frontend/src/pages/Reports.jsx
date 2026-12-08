@@ -8,7 +8,7 @@ const REPORTS = [
   { key: "sales-month", label: "Monthly sales", path: "sales", params: { granularity: "month" }, dated: true, chart: true },
   { key: "product-sales", label: "Product-wise sales", path: "product-sales", dated: true },
   { key: "customer-sales", label: "Customer-wise sales", path: "customer-sales", dated: true },
-  { key: "outstanding", label: "Outstanding debt", path: "outstanding" },
+  { key: "outstanding", label: "Money owed by customers", path: "outstanding" },
   { key: "payments", label: "Payment collections", path: "payments", dated: true },
   { key: "low-stock", label: "Low stock", path: "low-stock" },
 ];
@@ -18,7 +18,7 @@ const HEADINGS = {
   customer: "Customer", whatsapp: "WhatsApp", creditSales: "Credit sales", creditLimit: "Credit limit",
   outstanding: "Outstanding", available: "Available", overdue: "Overdue", nextDueDate: "Next due",
   date: "Date", method: "Method", reference: "Reference", status: "Status", recordedBy: "Recorded by",
-  code: "Code", stock: "Stock", reorderLevel: "Reorder level", price: "Price",
+  code: "Product Code", stock: "Stock Available", reorderLevel: "Low-stock Alert Level", price: "Price",
 };
 
 function toCsv(report) {

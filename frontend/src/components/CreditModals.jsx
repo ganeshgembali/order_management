@@ -32,7 +32,7 @@ export function PaymentModal({ api, customer, outstanding, onClose, onDone }) {
   const { busy, error, submit } = useSubmit(async () => {
     const result = await api(`/api/admin/customers/${customer._id}/payments`, {
       method: "POST",
-      body: { ...form, amount: Number(form.amount), idempotencyKey, recordedBy: "Dashboard Admin" },
+      body: { ...form, amount: Number(form.amount), idempotencyKey },
     });
     return result.duplicate ? "This payment was already recorded." : `Payment of ${formatMoney(form.amount)} recorded.`;
   }, onDone);
@@ -137,7 +137,7 @@ export function CreditProfileModal({ api, customer, onClose, onDone }) {
             </select>
           </Field>
         </div>
-        <p className="muted small">The outstanding balance changes only through orders, payments and adjustments, so it stays auditable.</p>
+        <p className="muted small">The outstanding balance changes only through orders, payments and adjustments, so every change is recorded in Activity History.</p>
         {error && <div className="alert-box error" role="alert">{error}</div>}
       </form>
     </Modal>
@@ -150,7 +150,7 @@ export function AdjustmentModal({ api, customer, onClose, onDone }) {
   const { busy, error, submit } = useSubmit(async () => {
     await api(`/api/admin/customers/${customer._id}/adjustments`, {
       method: "POST",
-      body: { ...form, amount: Number(form.amount), idempotencyKey, recordedBy: "Dashboard Admin" },
+      body: { ...form, amount: Number(form.amount), idempotencyKey },
     });
     return "Adjustment recorded.";
   }, onDone);

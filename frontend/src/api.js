@@ -4,22 +4,49 @@
 const CONFIGURED_BASE = String(import.meta.env.VITE_API_BASE_URL || "").trim().replace(/\/+$/, "");
 export const API_BASE = CONFIGURED_BASE || (import.meta.env.DEV ? "http://localhost:5000" : "");
 export const API_CONFIGURED = Boolean(API_BASE);
-export const TOKEN_KEY = "adminApiToken";
+
+// The signed-in session lives in sessionStorage only, so it ends when the
+// tab is closed and is never shared with other tabs or kept on disk.
+const SESSION_KEY = "tradeflowSession";
+const OLD_TOKEN_KEY = "adminApiToken";
 
 export class ApiError extends Error {
-  constructor(message, status = 0, code = null) {
+  constructor(message, status = 0, code = null, retryAfter = null) {
     super(message);
     this.status = status;
     this.code = code;
+    this.retryAfter = retryAfter;
   }
+}
+
+export function loadSession() {
+  try {
+    sessionStorage.removeItem(OLD_TOKEN_KEY);
+    const session = JSON.parse(sessionStorage.getItem(SESSION_KEY) || "null");
+    if (!session || typeof session.token !== "string") return null;
+    if (session.expiresAt && new Date(session.expiresAt).getTime() <= Date.now()) {
+      clearSession();
+      return null;
+    }
+    return session;
+  } catch {
+    return null;
+  }
+}
+
+export function saveSession(session) {
+  sessionStorage.setItem(SESSION_KEY, JSON.stringify({ token: session.token, expiresAt: session.expiresAt, email: session.email }));
+}
+
+export function clearSession() {
+  sessionStorage.removeItem(SESSION_KEY);
+  sessionStorage.removeItem(OLD_TOKEN_KEY);
 }
 
 // The token is only ever sent in the Authorization header; it is never logged.
 export async function request(path, { token, method = "GET", body, raw = false } = {}) {
   if (!API_BASE) {
-    throw new ApiError(
-      "The backend address is not configured. Set VITE_API_BASE_URL in the hosting environment and rebuild."
-    );
+    throw new ApiError("This app is not connected to its server yet.", 0, "NOT_CONNECTED");
   }
   let response;
   try {
@@ -34,31 +61,46 @@ export async function request(path, { token, method = "GET", body, raw = false }
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     });
   } catch {
-    throw new ApiError(
-      `Cannot reach the backend at ${API_BASE}. Check that it is running and that FRONTEND_ORIGIN allows this page.`
-    );
+    throw new ApiError("We couldn't reach the server. Check your internet connection and try again.", 0, "NETWORK");
   }
   if (raw && response.ok) return response.blob();
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
     throw new ApiError(
-      payload.error || `Request failed with HTTP ${response.status}.`,
+      payload.error || "Something went wrong. Please try again.",
       response.status,
-      payload.code || null
+      payload.code || null,
+      Number(response.headers.get("Retry-After")) || null
     );
   }
   return payload;
 }
 
-// Validates a token against a protected endpoint without storing anything.
-export function checkToken(token) {
+export function login(email, password) {
+  return request("/api/auth/login", { method: "POST", body: { email, password } });
+}
+
+export function logout(token) {
+  return request("/api/auth/logout", { method: "POST", token, body: {} });
+}
+
+export function checkSession(token) {
   return request("/api/admin/session", { token });
 }
 
+// Friendly sign-in messages. Server details are never shown on the sign-in page.
 export function loginErrorMessage(error) {
-  if (error.status === 401) return "That admin token is not valid. Check it and try again.";
-  if (error.status === 503) {
-    return "Admin authentication is not configured on the server. Set ADMIN_API_TOKEN in backend/.env and restart the backend.";
+  if (error.status === 401) return "The email or password is incorrect.";
+  if (error.status === 429) {
+    const minutes = error.retryAfter ? Math.max(1, Math.ceil(error.retryAfter / 60)) : null;
+    return `Too many sign-in attempts. Please try again${minutes ? ` in ${minutes} minute${minutes === 1 ? "" : "s"}` : " in a few minutes"}.`;
   }
-  return error.message;
+  if (error.status === 503 || error.code === "NOT_CONNECTED") {
+    return "Sign-in isn't available right now. Please try again later.";
+  }
+  if (error.status === 400) return "Enter your email address and password.";
+  if (error.code === "NETWORK") return error.message;
+  return "We couldn't sign you in. Please try again.";
 }
+
+export const SESSION_EXPIRED_MESSAGE = "Your session has expired. Please sign in again.";

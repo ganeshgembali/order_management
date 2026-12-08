@@ -167,3 +167,42 @@ test("AI client reports connection failures without response internals", async (
       !error.message.includes("private")
   );
 });
+
+test("every AI service request carries the service key; health checks do not need it", async () => {
+  const previous = process.env.AI_SERVICE_API_KEY;
+  process.env.AI_SERVICE_API_KEY = "node-test-service-key-0123456789abcdef";
+  const seen = [];
+  global.fetch = async (url, options = {}) => {
+    seen.push({ url: String(url), key: new Headers(options.headers || {}).get("x-service-key") });
+    if (String(url).endsWith("/config")) return new Response(JSON.stringify({ models: {} }), { status: 200 });
+    return new Response(JSON.stringify({ embedding: Array(1024).fill(0), dimensions: 1024 }), { status: 200 });
+  };
+  try {
+    await aiServiceClient.embed("rice");
+    await aiServiceClient.getAiConfig();
+    assert.equal(seen.length, 2);
+    for (const entry of seen) assert.equal(entry.key, "node-test-service-key-0123456789abcdef", entry.url);
+  } finally {
+    if (previous === undefined) delete process.env.AI_SERVICE_API_KEY;
+    else process.env.AI_SERVICE_API_KEY = previous;
+  }
+});
+
+test("a 401 from the AI service is reported as a non-retryable error without the key", async () => {
+  const previous = process.env.AI_SERVICE_API_KEY;
+  process.env.AI_SERVICE_API_KEY = "node-test-service-key-0123456789abcdef";
+  global.fetch = async () =>
+    new Response(JSON.stringify({ detail: { code: "UNAUTHORIZED", retryable: false, message: "A valid service key is required." } }), { status: 401 });
+  try {
+    await assert.rejects(aiServiceClient.embed("rice"), (error) => {
+      assert.equal(error.status, 401);
+      assert.equal(error.code, "UNAUTHORIZED");
+      assert.equal(error.retryable, false);
+      assert.doesNotMatch(error.message, /node-test-service-key/);
+      return true;
+    });
+  } finally {
+    if (previous === undefined) delete process.env.AI_SERVICE_API_KEY;
+    else process.env.AI_SERVICE_API_KEY = previous;
+  }
+});

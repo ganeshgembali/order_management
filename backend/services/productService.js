@@ -69,8 +69,11 @@ async function reindexProduct(productId, dependencies = {}) {
     };
   }
 
+  const maxAttempts = Number.isInteger(dependencies.attempts) && dependencies.attempts > 0
+    ? dependencies.attempts
+    : MAX_EMBEDDING_ATTEMPTS;
   let lastEmbeddingError;
-  for (let attempt = 1; attempt <= MAX_EMBEDDING_ATTEMPTS; attempt += 1) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     product.embeddingStatus = "PENDING";
     product.embeddingError = null;
     product.embeddingAttempts = Number(product.embeddingAttempts || 0) + 1;
@@ -100,7 +103,7 @@ async function reindexProduct(productId, dependencies = {}) {
       };
     } catch (error) {
       lastEmbeddingError = error;
-      if (attempt < MAX_EMBEDDING_ATTEMPTS) {
+      if (attempt < maxAttempts) {
         await new Promise((resolve) =>
           setTimeout(resolve, RETRY_DELAY_MS * attempt)
         );
@@ -134,7 +137,88 @@ async function reindexAllProducts(dependencies = {}) {
   return results;
 }
 
+function sourceHashOf(product) {
+  return crypto.createHash("sha256").update(buildSearchableText(product)).digest("hex");
+}
+
+// Products whose search index is missing, failed or out of date. Text search
+// works without it; this only restores meaning-based search.
+function needsSearchRefresh(product) {
+  if (product.isActive === false) return false;
+  return (
+    product.embeddingStatus !== "READY" ||
+    !Array.isArray(product.embedding) ||
+    product.embedding.length !== EMBEDDING_DIMENSIONS ||
+    product.embeddingSourceHash !== sourceHashOf(product)
+  );
+}
+
+// Waits longer after each failure (1, 2, 4 ... up to 60 minutes).
+function retryDue(product, now) {
+  if (product.embeddingStatus !== "FAILED") return true;
+  const attempts = Number(product.embeddingAttempts || 0);
+  const waitMinutes = Math.min(60, 2 ** Math.min(6, Math.max(0, Math.floor(attempts / 3) - 1)));
+  const last = product.embeddingLastAttemptAt ? new Date(product.embeddingLastAttemptAt).getTime() : 0;
+  return now - last >= waitMinutes * 60 * 1000;
+}
+
+async function refreshProductSearchIndex({ limit = 20, now = Date.now(), dependencies = {} } = {}) {
+  const ProductModel = dependencies.Product || Product;
+  const products = await ProductModel.find({ isActive: true }).select("+embedding +embeddingSourceHash");
+  const due = products.filter((product) => needsSearchRefresh(product) && retryDue(product, now)).slice(0, limit);
+  const summary = { checked: products.length, attempted: due.length, refreshed: 0, failed: 0 };
+  for (const product of due) {
+    try {
+      await reindexProduct(product._id, { ...dependencies, attempts: 1 });
+      summary.refreshed += 1;
+    } catch (_error) {
+      summary.failed += 1;
+    }
+  }
+  return summary;
+}
+
+async function productSearchSummary(dependencies = {}) {
+  const ProductModel = dependencies.Product || Product;
+  const products = await ProductModel.find({ isActive: true }).select("+embedding +embeddingSourceHash");
+  const pending = products.filter(needsSearchRefresh);
+  return {
+    active: products.length,
+    ready: products.length - pending.length,
+    updating: pending.filter((product) => product.embeddingStatus !== "FAILED").length,
+    failed: pending.filter((product) => product.embeddingStatus === "FAILED").length,
+  };
+}
+
+let refreshTimer = null;
+let refreshRunning = false;
+
+function startProductSearchRefresher({ intervalMs = 5 * 60 * 1000 } = {}) {
+  if (refreshTimer || process.env.PRODUCT_SEARCH_REFRESH_DISABLED === "1") return;
+  const run = async () => {
+    if (refreshRunning) return;
+    refreshRunning = true;
+    try {
+      const summary = await refreshProductSearchIndex();
+      if (summary.attempted) {
+        console.log(`Product search refresh: ${summary.refreshed} updated, ${summary.failed} will be retried.`);
+      }
+    } catch (error) {
+      console.warn("Product search refresh skipped:", error instanceof Error ? error.message : "Unknown error");
+    } finally {
+      refreshRunning = false;
+    }
+  };
+  setTimeout(run, 15 * 1000).unref();
+  refreshTimer = setInterval(run, intervalMs);
+  refreshTimer.unref();
+}
+
 module.exports = {
+  needsSearchRefresh,
+  refreshProductSearchIndex,
+  productSearchSummary,
+  startProductSearchRefresher,
   normalizeText,
   getProductPrice,
   getProductStock,

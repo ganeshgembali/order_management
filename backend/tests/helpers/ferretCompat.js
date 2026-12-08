@@ -26,9 +26,12 @@ function installFerretCompatShim() {
 
   // Rollback path: FerretDB rejects the projection Mongoose adds for the
   // select:false embedding fields on findAndModify.
+  // Returns the updated product, as Mongoose's { new: true } would, so admin
+  // product edits work under the emulator too.
   Product.findByIdAndUpdate = async (id, update) => {
-    await Product.collection.updateOne({ _id: new mongoose.Types.ObjectId(String(id)) }, update);
-    return null;
+    const _id = new mongoose.Types.ObjectId(String(id));
+    const result = await Product.collection.updateOne({ _id }, update);
+    return result.matchedCount ? Product.findById(_id) : null;
   };
 }
 

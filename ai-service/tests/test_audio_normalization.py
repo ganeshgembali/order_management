@@ -272,12 +272,19 @@ class ClassificationTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, "DECODE_FAILED")
 
 
-@patch.dict(os.environ, MODELS)
+TEST_SERVICE_KEY = "test-service-key-0123456789abcdefghijkl"
+
+
+@patch.dict(os.environ, {**MODELS, "AI_SERVICE_API_KEY": TEST_SERVICE_KEY})
 class EndpointTests(unittest.TestCase):
     """HTTP-level behaviour of /media/extract through FastAPI."""
 
     def setUp(self):
-        self.client = TestClient(app_module.app, raise_server_exceptions=False)
+        self.client = TestClient(
+            app_module.app,
+            raise_server_exceptions=False,
+            headers={"X-Service-Key": TEST_SERVICE_KEY},
+        )
 
     def post_audio(self, data: bytes):
         return self.client.post("/media/extract", json={"kind": "audio", "data": base64.b64encode(data).decode()})

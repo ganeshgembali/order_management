@@ -352,8 +352,47 @@ tbody tr:last-child td { border-bottom: 0; }
 .login-form { width: min(380px, 100%); display: grid; gap: 18px; animation: fade-up 360ms var(--ease) both; }
 .login-form h1 { font-size: 22px; font-weight: 650; letter-spacing: -0.015em; margin-bottom: 4px; }
 .login-form .btn { width: 100%; }
-.login-api { word-break: break-all; }
+.login-form .input-action { width: 32px; }
+.login-form input:not([type="checkbox"]) { height: 42px; font-size: 14.5px; }
 .login-mobile-logo { display: none; }
+.input-icon { position: relative; display: block; }
+.input-icon > .icon { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); width: 16px; height: 16px; color: var(--faint); pointer-events: none; }
+.input-icon input { width: 100%; padding-left: 38px !important; }
+.input-icon.has-action input { padding-right: 44px !important; }
+.input-action { position: absolute; right: 5px; top: 50%; transform: translateY(-50%); display: grid; place-items: center; width: 32px; height: 32px; border: 0; border-radius: var(--radius-sm); background: none; color: var(--muted); cursor: pointer; }
+.input-action:hover { background: var(--surface-2); color: var(--text); }
+.input-action:focus-visible { outline: 2px solid var(--teal-500); outline-offset: 1px; }
+.input-action .icon { width: 17px; height: 17px; }
+.field.has-error input { border-color: var(--danger); }
+
+/* ------------------------------------------------------------ match review */
+.match-line { display: grid; gap: 6px; padding: 10px 0; border-top: 1px solid var(--border); }
+.match-line:first-child { border-top: 0; padding-top: 0; }
+.match-line .row { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.match-reason { font-size: 12.5px; color: var(--text-2); background: var(--surface-2); border-radius: var(--radius-sm); padding: 6px 8px; }
+.candidate-list { display: grid; gap: 6px; max-height: 340px; overflow: auto; }
+.candidate { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: center; padding: 9px 11px; border: 1px solid var(--border); border-radius: var(--radius-sm); cursor: pointer; text-align: left; background: var(--surface); }
+.candidate:hover { border-color: #b9c3d2; }
+.candidate.selected { border-color: var(--teal-500); box-shadow: 0 0 0 3px rgba(18, 150, 140, 0.12); }
+.candidate .meta { font-size: 12px; color: var(--muted); }
+.candidate .warn-text { font-size: 12px; color: var(--warning); }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 4px 3px 10px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--border); font-size: 12.5px; max-width: 100%; }
+.chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip button { display: grid; place-items: center; width: 20px; height: 20px; border: 0; border-radius: 50%; background: none; color: var(--muted); cursor: pointer; }
+.chip button:hover { background: var(--border); color: var(--text); }
+.chip button .icon { width: 12px; height: 12px; }
+.chip-input { display: flex; gap: 6px; }
+.chip-input input { flex: 1; }
+.connection-list { display: grid; gap: 0; padding-top: 4px; padding-bottom: 4px; }
+.connection-row { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 12px 0; border-top: 1px solid var(--border); flex-wrap: wrap; }
+.connection-row:first-child { border-top: 0; }
+.connection-row > div { min-width: 0; flex: 1 1 260px; }
+details.advanced { border-top: 1px solid var(--border); }
+details.advanced > summary { cursor: pointer; padding: 14px 18px; font-weight: 600; font-size: 13.5px; color: var(--text-2); list-style: none; display: flex; align-items: center; gap: 8px; }
+details.advanced > summary::-webkit-details-marker { display: none; }
+details.advanced > summary .icon { width: 16px; height: 16px; transition: transform var(--fast); }
+details.advanced[open] > summary .icon { transform: rotate(90deg); }
 
 /* ---------------------------------------------------------------- dashboard */
 .dash-alerts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 10px; }
@@ -478,3 +517,12 @@ details[open] .extracted { animation: fade-up var(--fast) var(--ease) both; }
   td, th { padding-left: 12px; padding-right: 12px; }
   .toasts { right: 12px; left: 12px; width: auto; bottom: 12px; }
 }
+.product-cell { min-width: 220px; max-width: 320px; }
+.alias-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.source-tag { display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--muted); margin-top: 2px; white-space: nowrap; }
+.source-tag .icon { width: 12px; height: 12px; }
+.source-tag.portal { color: var(--teal-700); font-weight: 600; }
+.portal-options { display: grid; gap: 14px; }
+.portal-options .check { align-items: flex-start; }
+.portal-options .check span { display: grid; gap: 2px; }
+.portal-options .check small { color: var(--muted); font-size: 12.5px; }

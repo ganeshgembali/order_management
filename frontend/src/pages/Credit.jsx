@@ -12,7 +12,7 @@ export default function Credit({ api, refreshKey, onChanged, openCustomer }) {
   async function remind(row) {
     setSending(row._id);
     try {
-      const result = await api(`/api/admin/customers/${row._id}/reminder`, { method: "POST", body: { recordedBy: "Dashboard Admin" } });
+      const result = await api(`/api/admin/customers/${row._id}/reminder`, { method: "POST", body: {} });
       notify("success", `Reminder sent to ${row.name || row.whatsappPhone} (${result.channel === "TEMPLATE" ? "template" : "WhatsApp message"}).`);
       reminders.reload();
     } catch (error) {
@@ -37,12 +37,12 @@ export default function Credit({ api, refreshKey, onChanged, openCustomer }) {
   return (
     <>
       <div className="metrics">
-        {metric("Total receivables", formatMoney(data.totalReceivables))}
+        {metric("Total money owed", formatMoney(data.totalReceivables))}
         {metric("Available credit", formatMoney(data.totalAvailableCredit))}
         {metric("Customers with balance", data.customersWithBalance.length)}
         {metric("Overdue accounts", data.overdueAccounts.length, data.overdueAccounts.length > 0)}
         {metric("Overdue amount", formatMoney(data.overdueAmount), data.overdueAmount > 0)}
-        {metric("Credit utilization", `${data.creditUtilizationPercent}%`, data.creditUtilizationPercent >= 90)}
+        {metric("Credit used", `${data.creditUtilizationPercent}%`, data.creditUtilizationPercent >= 90)}
       </div>
 
       <section className="card">
@@ -50,7 +50,7 @@ export default function Credit({ api, refreshKey, onChanged, openCustomer }) {
         {data.customersWithBalance.length === 0 ? <EmptyState title="No outstanding balances">Credit sales appear here once approved.</EmptyState> : (
           <div className="table-wrap">
             <table>
-              <thead><tr><th>Customer</th><th className="num">Outstanding</th><th className="num">Limit</th><th>Utilization</th><th>Terms</th><th>Next due</th><th /></tr></thead>
+              <thead><tr><th>Customer</th><th className="num">Outstanding</th><th className="num">Limit</th><th>Credit used</th><th>Terms</th><th>Next due</th><th /></tr></thead>
               <tbody>
                 {data.customersWithBalance.map((row) => (
                   <tr key={row._id}>

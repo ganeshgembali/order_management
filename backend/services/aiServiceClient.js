@@ -25,6 +25,13 @@ function getConfig() {
   return { baseUrl: url.toString().replace(/\/+$/, ""), timeoutMs };
 }
 
+// Shared secret proving to the AI service that the caller is this backend.
+// Sent on every request except /health; never logged or sent to browsers.
+function serviceHeaders(extra = {}) {
+  const key = String(process.env.AI_SERVICE_API_KEY || "").trim();
+  return { ...extra, ...(key ? { "X-Service-Key": key } : {}) };
+}
+
 async function postJson(path, body, options = {}) {
   const config = getConfig();
   const baseUrl = config.baseUrl;
@@ -37,7 +44,7 @@ async function postJson(path, body, options = {}) {
   try {
     response = await fetch(`${baseUrl}${path}`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: serviceHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(body),
       signal: controller.signal,
     });
@@ -326,10 +333,17 @@ async function getAiConfig() {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5000);
   try {
-    const response = await fetch(`${baseUrl}/config`, { signal: controller.signal });
+    const response = await fetch(`${baseUrl}/config`, { headers: serviceHeaders(), signal: controller.signal });
+    if (response.status === 401) {
+      throw Object.assign(new Error("The AI service refused this backend's access key. Make AI_SERVICE_API_KEY the same on both services."), { keyProblem: true });
+    }
+    if (response.status === 503) {
+      throw Object.assign(new Error("The AI service has no access key set. Set AI_SERVICE_API_KEY on the AI service."), { keyProblem: true });
+    }
     if (!response.ok) throw new Error(`AI service config returned HTTP ${response.status}.`);
     return await response.json();
   } catch (error) {
+    if (error && error.keyProblem) throw error;
     throw new Error("Unable to read the AI service configuration.", { cause: error });
   } finally {
     clearTimeout(timer);
@@ -337,6 +351,7 @@ async function getAiConfig() {
 }
 
 module.exports = {
+  serviceHeaders,
   extractMediaText,
   editOrder,
   getAiConfig,

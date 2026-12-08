@@ -3,11 +3,13 @@ const { test } = require("node:test");
 
 const app = require("../server");
 const Order = require("../models/Order");
+const { useAdminSession } = require("./helpers/adminSession");
+const { setStore, createMemoryStore } = require("../services/authStore");
 
-test("admin orders require a valid Bearer token", async (t) => {
-  const previousToken = process.env.ADMIN_API_TOKEN;
+test("admin orders require a valid signed-in session", async (t) => {
+  setStore(createMemoryStore());
+  const session = await useAdminSession();
   const findDescriptor = Object.getOwnPropertyDescriptor(Order, "find");
-  process.env.ADMIN_API_TOKEN = "admin-route-test-token";
   Order.find = () => ({
     populate() {
       return this;
@@ -27,8 +29,8 @@ test("admin orders require a valid Bearer token", async (t) => {
     });
     if (findDescriptor) Object.defineProperty(Order, "find", findDescriptor);
     else delete Order.find;
-    if (previousToken === undefined) delete process.env.ADMIN_API_TOKEN;
-    else process.env.ADMIN_API_TOKEN = previousToken;
+    session.restore();
+    setStore(null);
   });
 
   const address = server.address();
@@ -39,7 +41,7 @@ test("admin orders require a valid Bearer token", async (t) => {
   assert.equal(invalidResponse.status, 401);
 
   const validResponse = await fetch(url, {
-    headers: { Authorization: "Bearer admin-route-test-token" },
+    headers: { Authorization: `Bearer ${session.token}` },
   });
   assert.equal(validResponse.status, 200);
   assert.deepEqual(await validResponse.json(), []);

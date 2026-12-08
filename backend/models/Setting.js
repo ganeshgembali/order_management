@@ -15,6 +15,13 @@ const settingSchema = new mongoose.Schema(
     reminderDaysBeforeDue: { type: Number, default: 2, min: 0, max: 30 },
     notifyOnNewOrders: { type: Boolean, default: true },
     notifyOnMediaFailures: { type: Boolean, default: true },
+    // What customers see and can do in the customer portal. Exact stock and
+    // credit details stay hidden unless the business turns them on.
+    portalShowPrices: { type: Boolean, default: true },
+    portalStockVisibility: { type: String, enum: ["HIDDEN", "AVAILABILITY", "EXACT"], default: "AVAILABILITY" },
+    portalAllowOrders: { type: Boolean, default: true },
+    portalShowInvoices: { type: Boolean, default: true },
+    portalShowCredit: { type: Boolean, default: false },
   },
   { timestamps: true, collection: "settings" }
 );

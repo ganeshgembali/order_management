@@ -1,4 +1,3 @@
-const crypto = require("node:crypto");
 const express = require("express");
 const mongoose = require("mongoose");
 const Customer = require("../models/Customer");
@@ -9,8 +8,11 @@ const Conversation = require("../models/Conversation");
 const {
   reindexProduct,
   reindexAllProducts,
+  needsSearchRefresh,
+  productSearchSummary,
   getProductPrice,
   getProductStock,
+  normalizeText,
 } = require("../services/productService");
 const CreditTransaction = require("../models/CreditTransaction");
 const MediaJob = require("../models/MediaJob");
@@ -23,6 +25,10 @@ const { getBusinessSettings, updateBusinessSettings } = require("../services/set
 const { generateInvoice } = require("../services/invoiceService");
 const { listReminderCandidates, sendPaymentReminder, ReminderError } = require("../services/reminderService");
 const reports = require("../services/reportService");
+const { resolveDraftItem, ReviewError } = require("../services/matchReviewService");
+const portalAuth = require("../services/portalAuthService");
+const CustomerAccount = require("../models/CustomerAccount");
+const { cancelPendingOrder, OrderRequestError } = require("../services/orderService");
 const {
   approveOrder,
   rejectOrder,
@@ -36,32 +42,20 @@ const {
   buildAccountSummaries,
 } = require("../services/creditService");
 
+const { requireAdminSession } = require("../services/authService");
+
 const router = express.Router();
 
-function requireAdmin(req, res, next) {
-  const configuredToken = process.env.ADMIN_API_TOKEN;
-  if (!configuredToken) {
-    return res.status(503).json({
-      error: "Admin authentication is not configured.",
-    });
-  }
-  const header = req.get("Authorization") || "";
-  const expected = Buffer.from(`Bearer ${configuredToken}`);
-  const received = Buffer.from(header);
-  if (
-    received.length !== expected.length ||
-    !crypto.timingSafeEqual(received, expected)
-  ) {
-    return res.status(401).json({ error: "Invalid or missing admin token." });
-  }
-  return next();
-}
+router.use(requireAdminSession);
 
-router.use(requireAdmin);
-
-function adminName(req) {
-  const name = typeof req.body?.recordedBy === "string" ? req.body.recordedBy.trim() : "";
-  return name ? name.slice(0, 80) : "Admin";
+// Who did it, for Activity History and ledger entries: the signed-in admin's
+// email. A display name sent by the dashboard is shown next to it, never
+// instead of it.
+function adminName(req, displayName = req.body?.recordedBy) {
+  const name = typeof displayName === "string" ? displayName.trim().slice(0, 40) : "";
+  const email = req.admin && !req.admin.legacy && req.admin.email ? String(req.admin.email) : "";
+  if (email) return (name && name.toLowerCase() !== email ? `${name} (${email})` : email).slice(0, 80);
+  return name || "Admin";
 }
 
 function sendCreditError(error, res, next) {
@@ -72,8 +66,8 @@ function sendCreditError(error, res, next) {
 }
 
 // Lets the dashboard validate a token before storing it.
-router.get("/session", (_req, res) => {
-  res.json({ ok: true });
+router.get("/session", (req, res) => {
+  res.json({ ok: true, email: req.admin?.email || null, expiresAt: req.admin?.expiresAt || null });
 });
 
 router.get("/dashboard", async (_req, res, next) => {
@@ -168,23 +162,82 @@ router.get("/dashboard", async (_req, res, next) => {
       recentOrders,
       salesSeries: await reports.dailySales(14),
       statusCounts: await reports.orderStatusCounts(),
+      ordersBySource: Object.entries(
+        (await Order.aggregate([{ $group: { _id: "$source", count: { $sum: 1 } } }])).reduce((totals, row) => {
+          const source = row._id || "WHATSAPP";
+          totals[source] = (totals[source] || 0) + row.count;
+          return totals;
+        }, {})
+      ).map(([source, count]) => ({ source, count })),
+      openCustomerRequests: await Order.countDocuments({ "customerRequest.status": "OPEN" }),
       mediaNeedsReview: await MediaJob.countDocuments({ status: { $in: ["NEEDS_REVIEW", "FAILED"] } }),
       mediaInProgress: await MediaJob.countDocuments({ status: { $in: ["QUEUED", "PROCESSING"] } }),
+      productSearch: await productSearchSummary(),
+      // Open conversations with a requested product that still needs a decision.
+      productsNeedingReview: (
+        await Conversation.find({ status: "ACTIVE" })
+          .select("draftItems.matchStatus draftItems.selectedProductId")
+          .lean()
+      ).filter((conversation) =>
+        (conversation.draftItems || []).some(
+          (item) => !item.selectedProductId && ["NO_MATCH", "AMBIGUOUS", "MISMATCH"].includes(item.matchStatus)
+        )
+      ).length,
     });
   } catch (error) {
     next(error);
   }
 });
 
+function brandLooksInconsistent(product) {
+  const brand = normalizeText(product.brand);
+  if (!brand) return false;
+  const names = [product.name, ...(product.aliases || [])].map((value) => ` ${normalizeText(value)} `);
+  return !names.some((value) => value.includes(` ${brand} `) || value.includes(` ${brand.split(" ")[0]} `));
+}
+
+// Other names customers use: trimmed, de-duplicated, at most 30 of 80 chars.
+function cleanAliases(value) {
+  const list = Array.isArray(value) ? value : typeof value === "string" ? value.split(",") : [];
+  const seen = new Set();
+  const result = [];
+  for (const entry of list) {
+    const alias = String(entry || "").replace(/\s+/g, " ").trim().slice(0, 80);
+    const key = alias.toLowerCase();
+    if (alias && !seen.has(key)) {
+      seen.add(key);
+      result.push(alias);
+    }
+  }
+  return result.slice(0, 30);
+}
+
 router.get("/products", async (_req, res, next) => {
   try {
-    const products = await Product.find().sort({ name: 1 }).lean();
+    const products = await Product.find()
+      .select("+embedding +embeddingSourceHash")
+      .sort({ name: 1 })
+      .lean();
     res.json(
-      products.map((product) => ({
+      products.map(({ embedding, embeddingSourceHash, ...product }) => ({
         ...product,
         productCode: product.productCode || product.sku || null,
         price: getProductPrice(product),
         stock: getProductStock(product),
+        // The brand field decides brand matching. When the name or other
+        // names show a different word, customers who write that word are
+        // asked to choose, so the admin is told to check the brand.
+        brandWarning: brandLooksInconsistent(product),
+        // Plain status for the admin: customers can always find a product by
+        // name; READY means meaning-based search is up to date too.
+        searchStatus:
+          product.isActive === false
+            ? "NOT_LISTED"
+            : !needsSearchRefresh({ ...product, embedding, embeddingSourceHash })
+              ? "READY"
+              : product.embeddingStatus === "FAILED"
+                ? "FAILED"
+                : "UPDATING",
       }))
     );
   } catch (error) {
@@ -210,17 +263,15 @@ router.post("/products", async (req, res, next) => {
       reorderLevel < 0
     ) {
       return res.status(400).json({
-        error: "Price, stock, and reorder level must be valid numbers.",
+        error: "Price, stock and low-stock alert level must be zero or more.",
       });
     }
     let product = await Product.create({
       name: body.name,
       productCode: body.productCode || body.sku || undefined,
       sku: body.sku || body.productCode || undefined,
-      aliases: Array.isArray(body.aliases) ? body.aliases : [],
-      multilingualAliases: Array.isArray(body.multilingualAliases)
-        ? body.multilingualAliases
-        : [],
+      aliases: cleanAliases(body.aliases),
+      multilingualAliases: cleanAliases(body.multilingualAliases),
       description: body.description || "",
       brand: body.brand || "",
       category: body.category || "",
@@ -236,7 +287,7 @@ router.post("/products", async (req, res, next) => {
     });
     if (product.isActive) {
       try {
-        await reindexProduct(product._id);
+        await reindexProduct(product._id, { attempts: 1 });
       } catch (error) {
         console.warn("New product embedding is pending retry.", {
           productId: String(product._id),
@@ -255,7 +306,7 @@ router.post("/products", async (req, res, next) => {
     res.status(201).json(product);
   } catch (error) {
     if (error && error.code === 11000) {
-      return res.status(409).json({ error: "Product code or SKU already exists." });
+      return res.status(409).json({ error: "Another product already uses this product code." });
     }
     next(error);
   }
@@ -277,9 +328,9 @@ router.put("/products/:id", async (req, res, next) => {
     ]) {
       if (body[field] !== undefined) updates[field] = body[field];
     }
-    if (body.aliases !== undefined) updates.aliases = body.aliases;
+    if (body.aliases !== undefined) updates.aliases = cleanAliases(body.aliases);
     if (body.multilingualAliases !== undefined) {
-      updates.multilingualAliases = body.multilingualAliases;
+      updates.multilingualAliases = cleanAliases(body.multilingualAliases);
     }
     if (body.productCode !== undefined || body.sku !== undefined) {
       updates.productCode = body.productCode || body.sku;
@@ -304,7 +355,7 @@ router.put("/products/:id", async (req, res, next) => {
     if (body.reorderLevel !== undefined) {
       const reorderLevel = Number(body.reorderLevel);
       if (!Number.isFinite(reorderLevel) || reorderLevel < 0) {
-        return res.status(400).json({ error: "Reorder level must be a valid number." });
+        return res.status(400).json({ error: "Low-stock alert level must be zero or more." });
       }
       updates.reorderLevel = reorderLevel;
     }
@@ -338,7 +389,7 @@ router.put("/products/:id", async (req, res, next) => {
     }
     if (product.isActive) {
       try {
-        await reindexProduct(product._id);
+        await reindexProduct(product._id, { attempts: 1 });
       } catch (error) {
         console.warn("Updated product embedding is pending retry.", {
           productId: String(product._id),
@@ -350,7 +401,7 @@ router.put("/products/:id", async (req, res, next) => {
     res.json(product);
   } catch (error) {
     if (error && error.code === 11000) {
-      return res.status(409).json({ error: "Product code or SKU already exists." });
+      return res.status(409).json({ error: "Another product already uses this product code." });
     }
     next(error);
   }
@@ -358,10 +409,19 @@ router.put("/products/:id", async (req, res, next) => {
 
 router.post("/products/:id/reindex", async (req, res, next) => {
   try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return res.status(400).json({ error: "Invalid product ID." });
+    }
     res.json(await reindexProduct(req.params.id));
   } catch (error) {
     if (error.message === "Product not found.") {
       return res.status(404).json({ error: error.message });
+    }
+    if (error.message === "Embedding generation failed after retries.") {
+      // The AI service could not be reached; the background refresh retries.
+      return res.status(502).json({
+        error: "Product search could not be refreshed right now. Customers can still find this product by name, and it will be retried automatically.",
+      });
     }
     next(error);
   }
@@ -378,7 +438,10 @@ router.post("/products/reindex", async (_req, res, next) => {
 router.get("/orders", async (req, res, next) => {
   try {
     const filter = {};
-    if (req.query.status) filter.status = req.query.status;
+    if (typeof req.query.status === "string" && req.query.status) filter.status = req.query.status;
+    if (typeof req.query.source === "string" && ["WHATSAPP", "CLIENT_PORTAL", "ADMIN"].includes(req.query.source)) {
+      filter.source = req.query.source === "WHATSAPP" ? { $in: ["WHATSAPP", null] } : req.query.source;
+    }
     const orders = await Order.find(filter)
       .populate("customerId", "name whatsappPhone creditLimit outstandingAmount")
       .populate("conversationId")
@@ -408,10 +471,7 @@ router.post("/orders/:id/approve", async (req, res, next) => {
     if (!mongoose.isValidObjectId(req.params.id)) {
       return res.status(400).json({ error: "Invalid order ID." });
     }
-    const approver =
-      typeof req.body?.approvedBy === "string" && req.body.approvedBy.trim()
-        ? req.body.approvedBy.trim()
-        : "Admin";
+    const approver = adminName(req, req.body?.approvedBy);
     const options = {};
     if (req.body?.paymentMode !== undefined) options.paymentMode = req.body.paymentMode;
     if (req.body?.creditException) options.creditException = req.body.creditException;
@@ -471,6 +531,58 @@ router.post("/orders/:id/reject", async (req, res, next) => {
   }
 });
 
+// The admin's answer to a customer's portal request to cancel or change an
+// unapproved order: cancel it, or mark the request handled (the order stays).
+router.post("/orders/:id/customer-request/resolve", async (req, res, next) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) return res.status(400).json({ error: "Invalid order ID." });
+    const action = req.body?.action;
+    const note = typeof req.body?.note === "string" && req.body.note.trim() ? req.body.note.trim().slice(0, 500) : null;
+    const actor = adminName(req);
+    const order = await Order.findById(req.params.id);
+    if (!order) return res.status(404).json({ error: "Order not found." });
+    if (!order.customerRequest || order.customerRequest.status !== "OPEN") {
+      return res.status(409).json({ error: "There is no open customer request on this order." });
+    }
+    if (action === "CANCEL_ORDER") {
+      const cancelled = await cancelPendingOrder(order._id, { by: actor, note });
+      await audit("ORDER_CANCELLED", {
+        actor,
+        entityType: "Order",
+        entityId: order._id,
+        summary: `Order ${order.orderNumber} cancelled at the customer's request${note ? `: ${note}` : ""}`,
+      });
+      return res.json(cancelled);
+    }
+    if (action !== "MARK_HANDLED" && action !== "DECLINE") {
+      return res.status(400).json({ error: "Choose an action." });
+    }
+    const updated = await Order.findOneAndUpdate(
+      { _id: order._id, "customerRequest.status": "OPEN" },
+      {
+        $set: {
+          "customerRequest.status": action === "DECLINE" ? "DECLINED" : "DONE",
+          "customerRequest.resolvedAt": new Date(),
+          "customerRequest.resolvedBy": actor,
+          "customerRequest.resolutionNote": note,
+        },
+      },
+      { new: true }
+    );
+    if (!updated) return res.status(409).json({ error: "There is no open customer request on this order." });
+    await audit("CUSTOMER_REQUEST_HANDLED", {
+      actor,
+      entityType: "Order",
+      entityId: order._id,
+      summary: `Customer request on ${order.orderNumber} ${action === "DECLINE" ? "declined" : "marked as handled"}${note ? `: ${note}` : ""}`,
+    });
+    return res.json(updated);
+  } catch (error) {
+    if (error instanceof OrderRequestError) return res.status(error.status).json({ error: error.message });
+    next(error);
+  }
+});
+
 router.post("/orders/:id/hold", async (req, res, next) => {
   try {
     const reason =
@@ -506,7 +618,17 @@ async function withSummaries(customers) {
 router.get("/customers", async (_req, res, next) => {
   try {
     const customers = await Customer.find().sort({ createdAt: -1 }).lean();
-    res.json(await withSummaries(customers));
+    const accounts = await CustomerAccount.find({ customerId: { $in: customers.map((customer) => customer._id) } })
+      .select("customerId status lastLoginAt")
+      .lean();
+    const access = new Map(accounts.map((account) => [String(account.customerId), account]));
+    const rows = await withSummaries(customers);
+    res.json(
+      rows.map((row) => {
+        const account = access.get(String(row._id));
+        return { ...row, portal: account ? { status: account.status, lastLoginAt: account.lastLoginAt } : { status: "NOT_INVITED" } };
+      })
+    );
   } catch (error) {
     next(error);
   }
@@ -675,6 +797,104 @@ router.get("/credit/summary", async (_req, res, next) => {
   }
 });
 
+// What the admin needs to review one requested line: what the customer said,
+// what matching decided and why, and the closest catalogue products.
+function draftItemReview(item, index) {
+  const selected = item.selectedProductId
+    ? (item.candidates || []).find((c) => String(c.productId) === String(item.selectedProductId))
+    : null;
+  return {
+    index,
+    requestedName: item.requestedName,
+    sourceText: item.sourceText || null,
+    quantity: item.quantity,
+    unit: item.unit,
+    brand: item.brand || null,
+    packSize: item.packSize ?? null,
+    selectedProductId: item.selectedProductId || null,
+    matchedProduct: item.selectedProductId ? selected?.productName || "Matched" : null,
+    matchStatus: item.matchStatus || (item.selectedProductId ? "MATCHED" : null),
+    matchReason: item.matchReason || null,
+    matchMethod: item.matchMethod || null,
+    searchIndexIssue: Boolean(item.searchIndexIssue),
+    matchCheckedAt: item.matchCheckedAt || null,
+    resolvedBy: item.resolvedBy || null,
+    candidates: (item.candidates || []).slice(0, 5).map((candidate) => ({
+      productId: candidate.productId,
+      productName: candidate.productName,
+      productCode: candidate.productCode || null,
+      brand: candidate.brand || null,
+      unit: candidate.unit || null,
+      packSize: candidate.packSize ?? null,
+      price: candidate.price ?? null,
+      stock: candidate.stock ?? null,
+      score: candidate.score ?? null,
+      isActive: candidate.isActive !== false,
+      conflicts: candidate.conflicts || [],
+    })),
+  };
+}
+
+// The admin picks the right catalogue product for a line the customer asked
+// for. The customer then gets the updated summary and must reply CONFIRM;
+// stock and credit checks still apply. Nothing is approved here.
+router.post("/conversations/:customerId/items/:index/resolve", async (req, res, next) => {
+  try {
+    const { customerId, index } = req.params;
+    const productId = req.body?.productId;
+    if (!mongoose.isValidObjectId(customerId)) {
+      return res.status(400).json({ error: "Invalid customer ID." });
+    }
+    if (!mongoose.isValidObjectId(productId)) {
+      return res.status(400).json({ error: "Choose a product from the catalogue." });
+    }
+    if (!/^\d+$/.test(String(index))) {
+      return res.status(400).json({ error: "Invalid order line." });
+    }
+    // The line's wording confirms it is still the line the admin looked at.
+    if (typeof req.body?.requestedName !== "string") {
+      return res.status(400).json({ error: "Please refresh the conversation and try again." });
+    }
+    const actor = adminName(req);
+    const result = await resolveDraftItem({
+      customerId,
+      itemIndex: Number(index),
+      productId,
+      expectedName: req.body.requestedName,
+      rememberName: req.body?.rememberName === true,
+      actor,
+    });
+    await audit("PRODUCT_MATCH_RESOLVED", {
+      actor,
+      entityType: "Customer",
+      entityId: customerId,
+      summary: `Customer's request matched to ${result.product} by ${actor}`,
+      details: { productId, itemIndex: Number(index) },
+    });
+    if (result.alias.saved) {
+      await audit("PRODUCT_ALIAS_ADDED", {
+        actor,
+        entityType: "Product",
+        entityId: productId,
+        summary: `"${result.alias.alias}" saved as another name for ${result.product}`,
+      });
+    }
+    res.json({
+      product: result.product,
+      notified: result.notified,
+      alias: result.alias,
+      conversationState: result.conversation?.state || null,
+      draftItems: (result.conversation?.draftItems || []).map(draftItemReview),
+    });
+  } catch (error) {
+    if (error instanceof ReviewError) return res.status(error.status).json({ error: error.message });
+    if (error instanceof mongoose.Error.VersionError) {
+      return res.status(409).json({ error: "The customer sent a new message while you were choosing. Please check the conversation and try again." });
+    }
+    next(error);
+  }
+});
+
 router.get("/conversations", async (_req, res, next) => {
   try {
     const customerIds = await Message.distinct("customerId", { customerId: { $ne: null } });
@@ -712,16 +932,7 @@ router.get("/conversations", async (_req, res, next) => {
         conversationState: active ? active.state : null,
         awaitingConfirmation: Boolean(active && active.pendingClarification?.kind === "CONFIRM_ORDER"),
         pendingClarification: active?.pendingClarification?.kind || null,
-        draftItems: active
-          ? (active.draftItems || []).map((item) => ({
-              requestedName: item.requestedName,
-              quantity: item.quantity,
-              unit: item.unit,
-              matchedProduct: item.selectedProductId
-                ? (item.candidates || []).find((c) => String(c.productId) === String(item.selectedProductId))?.productName || "Matched"
-                : null,
-            }))
-          : [],
+        draftItems: active ? (active.draftItems || []).map(draftItemReview) : [],
       });
     }
     res.json(result);
@@ -942,7 +1153,8 @@ router.get("/system/status", async (_req, res, next) => {
         reminderTemplateConfigured: Boolean(process.env.TWILIO_REMINDER_CONTENT_SID),
       },
       textOrderConfirmation: process.env.REQUIRE_TEXT_ORDER_CONFIRMATION === "1",
-      auth: { mode: "Single admin API token", rolesEnabled: false },
+      aiServiceKeyConfigured: String(process.env.AI_SERVICE_API_KEY || "").trim().length >= 32,
+      auth: { mode: "Admin email and password", rolesEnabled: false },
     });
   } catch (error) {
     next(error);
@@ -1023,6 +1235,96 @@ router.get("/reports/:name", async (req, res, next) => {
   } catch (error) {
     if (error.status) return res.status(error.status).json({ error: error.message });
     next(error);
+  }
+});
+
+// ------------------------------------------------------------ customer portal access
+
+function sendPortalError(error, res, next) {
+  if (error instanceof portalAuth.PortalError) return res.status(error.status).json({ error: error.message, code: error.code });
+  return next(error);
+}
+
+function validCustomerId(req, res) {
+  if (mongoose.isValidObjectId(req.params.id)) return true;
+  res.status(400).json({ error: "Invalid customer ID." });
+  return false;
+}
+
+router.get("/customers/:id/portal", async (req, res, next) => {
+  try {
+    if (!validCustomerId(req, res)) return;
+    if (!(await Customer.exists({ _id: req.params.id }))) return res.status(404).json({ error: "Customer not found." });
+    res.json({ ...(await portalAuth.accessSummary(req.params.id)), portalConfigured: portalAuth.portalConfig().configured });
+  } catch (error) {
+    next(error);
+  }
+});
+
+// Creates (or renews) a single-use password set-up link. The token is
+// returned once so the admin can copy the link; only its hash is stored.
+async function issueLink(req, res, next, purpose) {
+  try {
+    if (!validCustomerId(req, res)) return;
+    const actor = adminName(req);
+    const result = await portalAuth.createInvitation({
+      customerId: req.params.id,
+      email: req.body?.email,
+      phoneLoginEnabled: typeof req.body?.phoneLoginEnabled === "boolean" ? req.body.phoneLoginEnabled : undefined,
+      createdBy: actor,
+      purpose,
+    });
+    await audit(result.purpose === "RESET" ? "PORTAL_PASSWORD_LINK_CREATED" : "PORTAL_INVITATION_CREATED", {
+      actor,
+      entityType: "Customer",
+      entityId: req.params.id,
+      summary: `Customer portal ${result.purpose === "RESET" ? "password reset" : "invitation"} link created (expires ${result.expiresAt.slice(0, 16).replace("T", " ")} UTC)`,
+    });
+    res.setHeader("Cache-Control", "no-store");
+    res.status(201).json({ token: result.token, expiresAt: result.expiresAt, purpose: result.purpose, access: await portalAuth.accessSummary(req.params.id) });
+  } catch (error) {
+    sendPortalError(error, res, next);
+  }
+}
+
+router.post("/customers/:id/portal/invite", (req, res, next) => issueLink(req, res, next));
+router.post("/customers/:id/portal/reset-link", (req, res, next) => issueLink(req, res, next, "RESET"));
+
+router.post("/customers/:id/portal/suspend", async (req, res, next) => {
+  try {
+    if (!validCustomerId(req, res)) return;
+    const actor = adminName(req);
+    await portalAuth.setAccess(req.params.id, { suspend: true, reason: req.body?.reason, by: actor });
+    await audit("PORTAL_ACCESS_SUSPENDED", { actor, entityType: "Customer", entityId: req.params.id, summary: "Customer portal access suspended and sessions ended" });
+    res.json(await portalAuth.accessSummary(req.params.id));
+  } catch (error) {
+    sendPortalError(error, res, next);
+  }
+});
+
+router.post("/customers/:id/portal/enable", async (req, res, next) => {
+  try {
+    if (!validCustomerId(req, res)) return;
+    const actor = adminName(req);
+    await portalAuth.setAccess(req.params.id, { suspend: false, by: actor });
+    await audit("PORTAL_ACCESS_ENABLED", { actor, entityType: "Customer", entityId: req.params.id, summary: "Customer portal access turned back on" });
+    res.json(await portalAuth.accessSummary(req.params.id));
+  } catch (error) {
+    sendPortalError(error, res, next);
+  }
+});
+
+router.post("/customers/:id/portal/revoke-sessions", async (req, res, next) => {
+  try {
+    if (!validCustomerId(req, res)) return;
+    const account = await CustomerAccount.findOne({ customerId: req.params.id }).lean();
+    if (!account) return res.status(404).json({ error: "This customer has not been invited to the portal yet." });
+    const ended = await portalAuth.revokeCustomerSessions(account._id, "ENDED_BY_ADMIN");
+    const actor = adminName(req);
+    await audit("PORTAL_SESSIONS_ENDED", { actor, entityType: "Customer", entityId: req.params.id, summary: `Customer portal sessions ended (${ended})` });
+    res.json({ ended, access: await portalAuth.accessSummary(req.params.id) });
+  } catch (error) {
+    sendPortalError(error, res, next);
   }
 });
 
