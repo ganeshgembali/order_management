@@ -1,236 +1,165 @@
 # TradeFlow AI
 
-**TradeFlow AI — Wholesale Commerce & Operations Platform**
+### AI-Powered Wholesale Commerce & Operations Platform
 
-*Smarter Ordering. Intelligent Inventory. Better Business.*
+**Smarter ordering. Intelligent inventory. Better business.**
 
-TradeFlow AI lets wholesale customers order over WhatsApp by typing, sending a
-photo of an order list, recording a voice note or sharing a PDF purchase order.
-Every input is turned into text and goes through one order pipeline: AI
-extraction, catalogue matching, price, stock and credit checks, customer
-confirmation, then admin approval. The admin dashboard manages orders,
-inventory, customers, credit, payments, reminders, invoices and reports.
+TradeFlow AI helps wholesale businesses receive and manage customer orders through **WhatsApp and a web-based customer portal**. Customers can place orders by typing a message, sending a photo of a handwritten or printed list, recording a voice note, or sharing a PDF purchase order. The platform extracts the requested items, matches them against the product catalogue, checks pricing, stock and credit, and asks the customer to confirm before the order enters the admin approval workflow.
 
-(The GitHub repository keeps its original name, `order_management`.)
+The admin dashboard brings orders, products, inventory, customers, payments, credit, invoices, reminders and reports together in one place.
 
-## Known limitations
+> **Repository name:** `order_management`  
+> **Product name:** TradeFlow AI
 
-- **Real-model checks:** the OCR, speech-to-text and vision model choices have
-  not been checked against a live SIE account. Run
-  `verify_sie_models.py --catalogue` before relying on them.
-- **Staff accounts:** there is one admin account (email and password). Staff
-  accounts and roles (owner, sales, accounts, inventory) are not implemented.
-- **Customer portal email:** invitation and password links are copied by the
-  admin and sent by the business (email, SMS, in person). No email provider
-  is built in.
-- **Stock reservation:** pending orders do not reserve stock. Stock is
-  checked when an order is created and again, atomically, on approval.
-- **Transactions:** balance and ledger updates use conditional single-document
-  writes with compensation, not multi-document transactions.
-- **Meta Cloud API:** media sent through the optional Meta webhook is not
-  processed; the media pipeline is built for Twilio.
+---
 
-## How the applications fit together
+## Table of contents
 
-| Component | Default address | Purpose |
-| --- | --- | --- |
-| React + Vite frontend | `http://localhost:5173` | Admin dashboard at `/`, Customer Portal at `/portal` |
-| Express backend | `http://localhost:5000` | Webhooks, MongoDB, order processing, admin API (`/api/admin`) and customer portal API (`/api/portal`) |
-| FastAPI AI service | `http://127.0.0.1:8000` | SIE order extraction, embeddings, OCR, speech-to-text and PDF text |
-| MongoDB | Your configured URI | Customers, conversations, messages, media jobs, products, orders and ledger |
+- [Why TradeFlow AI?](#why-tradeflow-ai)
+- [Key features](#key-features)
+- [How it works](#how-it-works)
+- [System architecture](#system-architecture)
+- [Technology stack](#technology-stack)
+- [Repository structure](#repository-structure)
+- [Getting started](#getting-started)
+- [Environment configuration](#environment-configuration)
+- [AI models and media processing](#ai-models-and-media-processing)
+- [Admin dashboard](#admin-dashboard)
+- [Customer portal](#customer-portal)
+- [Product matching](#product-matching)
+- [Orders, credit and payments](#orders-credit-and-payments)
+- [WhatsApp setup](#whatsapp-setup)
+- [Testing](#testing)
+- [Deployment](#deployment)
+- [Upgrade notes](#upgrade-notes)
+- [Known limitations](#known-limitations)
+- [Troubleshooting](#troubleshooting)
+- [Security](#security)
 
-## Multimodal ordering
+---
 
-```
-Text   ─────────────────────────────┐
-Photo  ─ OCR (vision fallback) ─────┤
-Voice  ─ speech-to-text ────────────┼─> text ─> Qwen extraction ─> BGE-M3 / exact match
-PDF    ─ PyMuPDF text + OCR pages ──┘          ─> Qwen rerank ─> MongoDB price, stock, credit
-                                               ─> customer CONFIRM ─> pending order ─> admin approval
-```
+## Why TradeFlow AI?
 
-- **Webhook:** the Twilio webhook validates the signature, stores the message
-  and, for media, creates a `media_jobs` record (one per MessageSid) and
-  returns immediately.
-- **Worker:** a worker inside the backend claims jobs from MongoDB, downloads
-  the file with the existing Twilio downloader, checks the real file type
-  from its bytes, stores it privately (`backend/storage/media`, hash-named)
-  and asks the AI service for text. A file already read before (same SHA-256)
-  reuses the stored result, so it is never paid for twice.
-- **Retries:** transient failures retry with backoff up to
-  `MEDIA_JOB_MAX_ATTEMPTS`. Jobs left `PROCESSING` after a restart are picked
-  up again. If the order pipeline was already running, the job goes to
-  `NEEDS_REVIEW` instead, so the customer never gets a second summary.
-- **Confirmation:** orders from photos, voice notes and PDFs are shown back
-  to the customer with catalogue names, prices, total and a credit note. The
-  pending order is created only after the customer replies **CONFIRM**.
-  Corrections such as "change rice to 25 bags", "replace basmati with sona
-  masoori", "remove sunflower oil" or "add 10 bags of toor dal" update the
-  draft and show the summary again. Status and credit questions are answered
-  without losing the open confirmation. Typed orders keep their direct
-  behaviour unless `REQUIRE_TEXT_ORDER_CONFIRMATION=1`.
-- **Unreadable input:** blurry or empty photos, silence, unsupported audio,
-  and encrypted, malformed or oversized PDFs get a clear WhatsApp reply. The
-  job shows as "Needs Your Review" under Settings > Message Attachments and in
-  Customer Messages, where an admin can read it again.
-- **Retention:** stored files are deleted after `MEDIA_RETENTION_DAYS`. The
-  extracted text and job history are kept.
+Wholesale orders often arrive in different formats: short WhatsApp messages, photos of handwritten lists, voice notes and formal purchase orders. Manually reading each request, identifying products, checking stock and calculating totals takes time and can lead to mistakes.
 
-### SIE models
+TradeFlow AI brings these steps into one workflow. It converts incoming order formats into structured product requests, checks them against the business catalogue and keeps the customer and admin involved before an order is approved.
 
-One SIE API key (`SIE_API_KEY`) is used for every model. Each task has its own
-model setting in `ai-service/.env`.
+## Key features
 
-| Task | Setting | Default | Why |
-| --- | --- | --- | --- |
-| Extraction, intents, reranking, replies, order edits | `SIE_LLM_MODEL` | your existing Qwen model | unchanged |
-| Embeddings (1024-d) | `SIE_EMBEDDING_MODEL` | `BAAI/bge-m3` | unchanged; existing vectors stay valid |
-| Photo and scanned-page OCR | `SIE_OCR_MODEL` | `zai-org/GLM-OCR` | built for receipts and handwriting from photos |
-| Scanned PDF pages (optional) | `SIE_PDF_OCR_MODEL` | falls back to `SIE_OCR_MODEL` | set `lightonai/LightOnOCR-2-1B` to try its table layout |
-| Voice notes | `SIE_STT_MODEL` | `openai/whisper-large-v3-turbo` | about 100 languages incl. Hindi and Telugu; accepts OGG |
-| Package photos (optional) | `SIE_VISION_MODEL` | empty | only used if the catalogue lists `image` input, e.g. `Qwen/Qwen3-VL-8B-Instruct` |
+| Area | What it provides |
+|---|---|
+| **Multimodal ordering** | Accepts text, photos, voice notes and PDF purchase orders through WhatsApp. |
+| **AI-assisted extraction** | Converts supported media into text and extracts products, quantities and order intent. |
+| **Catalogue matching** | Uses exact, normalized and embedding-based matching, with clarification when a match is uncertain. |
+| **Customer confirmation** | Shows extracted items, catalogue names, prices, totals and a credit note before a media-based order is created. |
+| **Order management** | Review, approve, reject or hold orders, with payment selection and invoice generation. |
+| **Inventory management** | Maintain product codes, aliases, prices, stock levels and low-stock alert levels. |
+| **Customer management** | View customer activity, credit profiles, account statements, orders and messages. |
+| **Payments and credit** | Record full or partial payments, track balances and maintain a credit transaction ledger. |
+| **Customer portal** | Give registered customers a separate sign-in experience to browse products, place orders and view their own orders and invoices. |
+| **Reports and audit history** | Review sales, debt, collections and stock reports; track admin actions in Activity History. |
+| **Media processing controls** | Process attachments in the background, retry eligible failures and retain files according to configuration. |
 
-NVIDIA Parakeet TDT 0.6B v3 is cheaper but supports about 25 languages,
-mainly European, so it is not the default for Hindi and Telugu customers.
+## How it works
 
-Check what your account can use before relying on it (no credits used):
-
-```bat
-cd ai-service
-.venv\Scripts\python.exe verify_sie_models.py --catalogue
-.venv\Scripts\python.exe verify_sie_models.py --estimate
+```mermaid
+flowchart TD
+    A[Customer sends a WhatsApp message] --> B{Input type}
+    B -->|Text| C[Text request]
+    B -->|Photo| D[OCR / vision fallback]
+    B -->|Voice note| E[FFmpeg + speech-to-text]
+    B -->|PDF| F[PDF text extraction / OCR]
+    C --> G[Common text pipeline]
+    D --> G
+    E --> G
+    F --> G
+    G --> H[AI order and intent extraction]
+    H --> I[Catalogue matching and reranking]
+    I --> J[MongoDB price, stock and credit checks]
+    J --> K[Customer reviews order summary]
+    K -->|CONFIRM| L[Pending order]
+    K -->|Correction| M[Update draft and show summary again]
+    M --> K
+    L --> N[Admin review and approval]
+    N --> O[Order, payment and ledger updates]
 ```
 
-To make one minimal real request to each of the four models (Qwen chat,
-BGE-M3 embedding, GLM-OCR, Whisper). This uses a few credits:
+### Multimodal message processing
 
-```bat
-.venv\Scripts\python.exe verify_sie_models.py --smoke-test
+1. The Twilio webhook validates the incoming request signature, stores the message and creates a media job for supported attachments. It returns without waiting for media processing to finish.
+2. A backend worker claims the job, downloads the attachment, checks its actual file type and stores it privately under `backend/storage/media` using a hash-based filename.
+3. The AI service extracts text from the media. A previously processed file with the same SHA-256 hash can reuse its stored extraction result.
+4. The order pipeline extracts the requested items, matches them against the catalogue and checks the current product price, stock and customer credit information.
+5. For photo, voice and PDF orders, the customer receives a summary and must reply `CONFIRM` before a pending order is created. Corrections update the draft and trigger a new summary.
+6. The admin reviews the order and approves it with a payment method or rejects it with a reason.
+
+Transient media failures are retried with backoff up to `MEDIA_JOB_MAX_ATTEMPTS`. Jobs left in `PROCESSING` after a restart can be picked up again. If the order pipeline has already run, the job is moved to `NEEDS_REVIEW` rather than creating a second customer summary. Unreadable files are surfaced in the dashboard for admin review.
+
+## System architecture
+
+| Component | Local address | Responsibility |
+|---|---|---|
+| React + Vite frontend | `http://localhost:5173` | Admin dashboard (`/`) and Customer Portal (`/portal`). |
+| Express backend | `http://localhost:5000` | WhatsApp webhooks, MongoDB access, order workflows, media worker, admin API and portal API. |
+| FastAPI AI service | `http://127.0.0.1:8000` | SIE model calls, extraction, embeddings, OCR, speech-to-text and PDF text processing. |
+| MongoDB | Configured by `MONGODB_URI` | Customers, conversations, messages, media jobs, products, orders, sessions and ledger records. |
+
+```mermaid
+flowchart LR
+    WA[WhatsApp / Twilio] --> API[Express backend]
+    PORTAL[Customer Portal] --> API
+    DASH[Admin dashboard] --> API
+    API <--> DB[(MongoDB)]
+    API --> WORKER[Media worker]
+    WORKER --> AI[FastAPI AI service]
+    API --> AI
+    AI --> SIE[Superlinked SIE models]
 ```
 
-Optional flags: `--image my_photo.jpg` and `--audio my_voice.ogg` use your
-own small samples (under 2 MB). `--only ocr,stt` tests a subset.
-`--provision-timeout 300` sets how long to wait for cold starts.
+## Technology stack
 
-Cost controls: size, page, OCR-page and voice-duration limits are enforced
-before any model call (`MEDIA_*` settings in `ai-service/.env`). Text PDFs use
-PyMuPDF and never call a model. Vision is called only when OCR finds almost no
-text. Every SIE call logs its request id and credits as `sie_usage`; prompts,
-files and keys are never logged.
+- **Frontend:** React, Vite
+- **Backend:** Node.js, Express
+- **AI service:** Python, FastAPI
+- **Database:** MongoDB
+- **AI and retrieval:** Superlinked SIE, Qwen language model, BAAI/bge-m3 embeddings
+- **Media processing:** OCR, Whisper speech-to-text, PyMuPDF and FFmpeg
+- **Messaging:** Twilio WhatsApp Sandbox; optional Meta Cloud API webhook
+- **Deployment:** Vercel for the frontend; Render for the backend and AI service; ngrok for local webhook testing
 
-### FFmpeg (required for WhatsApp voice notes) and local transcription on Windows
+## Repository structure
 
-WhatsApp voice notes arrive as OGG/Opus. Before transcription the AI service:
-
-1. Checks every Ogg page and its CRC. A cut-off or damaged file is rejected
-   with `INCOMPLETE_AUDIO` or `CORRUPT_AUDIO` and the customer is asked to
-   record again; no model call is made.
-2. Converts the audio with FFmpeg to 16 kHz, mono, 16-bit PCM WAV, which is
-   what Whisper is sent.
-
-FFmpeg is therefore **required** for voice notes. Without it a voice note
-fails with `FFMPEG_UNAVAILABLE` (shown in Settings > Media processing
-queue) and is not retried. WAV and MP3 files are still sent unconverted
-when FFmpeg is missing. Install it with:
-
-```bat
-winget install --id Gyan.FFmpeg -e
+```text
+order_management/
+├── ai-service/     # FastAPI service, model integration and media extraction
+├── backend/        # Express API, MongoDB workflows and media worker
+├── docs/           # Project and workflow documentation
+├── frontend/       # React + Vite dashboard and customer portal
+└── README.md
 ```
 
-Open a new terminal and check `ffmpeg -version`. Alternatively, download a
-release build from https://www.gyan.dev/ffmpeg/builds/, unzip it, and set
-`FFMPEG_PATH=C:\ffmpeg\bin\ffmpeg.exe` in `ai-service/.env`. `FFMPEG_PATH`
-wins over `PATH`; if it points to a missing file, FFmpeg counts as
-unavailable. **Settings > Automation & Connections > Advanced technical
-details** in the dashboard reports it (the AI service's `/config` needs the
-service key, see below).
+---
 
-The backend also checks that the downloaded file is as long as Twilio's
-`Content-Length` header says. An incomplete download is retried; an invalid
-file is not.
+## Getting started
 
-Local Faster-Whisper is an optional fallback that is used only when SIE
-speech-to-text fails:
+The steps below use **Windows Command Prompt (`cmd.exe`)**. The project can be run locally with four terminal windows or VS Code terminal tabs.
 
-```bat
-cd ai-service
-.venv\Scripts\python.exe -m pip install faster-whisper
-```
+### 1. Prerequisites
 
-Then set `LOCAL_STT_FALLBACK=faster-whisper` (and optionally
-`LOCAL_STT_MODEL=small`) in `ai-service/.env`.
-
-## Dashboard
-
-A light, navy-and-teal interface with a grouped, collapsible sidebar
-(Overview, Daily work, Money, Workspace) that becomes a slide-out drawer on
-tablets and phones. Sidebar counters show orders awaiting your approval,
-customer messages that need you (files to review, products to choose),
-low-stock products and overdue accounts. Pages have their own
-addresses (`#/orders`, `#/settings`, ...), so reload and the browser Back
-button work. Animations are short and are turned off when the operating
-system's "reduce motion" setting is on. All figures come from the backend;
-nothing is sample data.
-
-The dashboard has eight pages:
-
-- **Business Overview:** "needs attention" alerts, key figures, 14-day approved-sales chart, order pipeline, recent orders, message attachments, low stock, customer activity and recent payments.
-- **Orders:** status tabs with counts (Awaiting Your Approval, On Hold, Needs Clarification, ...), search, payment filter, details in a side panel (including what the customer originally asked for), approve with payment mode, reject with reason, and invoice PDF.
-- **Products & Stock:** search, category, stock and search-status filters, pagination, add and edit forms with Product Code, Stock Available, Low-stock Alert Level and "Other names customers use", Product Search Status per product and **Refresh Product Search**.
-- **Customers:** summary figures, credit terms and due status; each customer opens in a side panel with credit overview, account statement, orders (with invoice download) and messages tabs.
-- **Payments & Credit:** money owed, overdue accounts, recent payments and payment reminders.
-- **Customer Messages:** per-customer WhatsApp threads with photo, audio and PDF previews, extracted text and transcripts, the requested products with the reason each was or was not matched, **Choose product** for unmatched lines, and confirmation state.
-- **Reports:** daily, weekly and monthly sales, product- and customer-wise sales, outstanding debt, collections and low stock, with CSV export that opens in Excel.
-- **Settings:** Business profile (invoice details, notification preferences); Automation & Connections (AI Service Connection, WhatsApp, attachments, product search; model details under "Advanced technical details", secrets never shown); Message Attachments (Files to Review, with **Read again**); and Activity History.
-
-Screen labels are for people; the stored values do not change. For example
-`PENDING_APPROVAL` shows as "Awaiting Your Approval", `NO_MATCH` as "No
-Suitable Product Found", `AMBIGUOUS` as "Product Needs Confirmation" and an
-inactive product as "Not Available for Ordering".
-
-Admin actions are written to `audit_logs` (shown as Activity History), with
-the signed-in admin's email. These include approvals and rejections,
-payments, reversals, adjustments, credit-profile changes, price and stock
-changes, products chosen for customers, remembered product names, settings
-changes, attachment retries and reminders.
-
-Payment reminders are sent only when an admin clicks **Send reminder**.
-Inside WhatsApp's 24-hour service window they go as a normal message.
-Outside it they need an approved template (`TWILIO_REMINDER_CONTENT_SID`).
-The same customer cannot be reminded twice within 20 hours.
-
-
-
-The Twilio Sandbox webhook is the recommended local WhatsApp setup. The Meta
-Cloud API webhook remains available as a separate, optional integration.
-
-## Windows setup guide (CMD)
-
-All commands below are for **Command Prompt (cmd.exe)**. In VS Code, open
-four terminal tabs and pick *Command Prompt* as the profile for each (the
-dropdown next to **+** in the Terminal panel, or set
-`"terminal.integrated.defaultProfile.windows": "Command Prompt"`).
-
-| Tab | Runs | Folder | Local URL |
-| --- | --- | --- | --- |
-| 1 | Python FastAPI AI service | `ai-service` | http://127.0.0.1:8000 |
-| 2 | Node.js Express backend (webhooks, admin API, media worker) | `backend` | http://localhost:5000 |
-| 3 | React + Vite dashboard | `frontend` | http://localhost:5173 |
-| 4 | ngrok tunnel to the backend (Twilio, and the Vercel dashboard) | any | `https://<name>.ngrok-free.app` |
-
-### 1. Required software
-
-| Software | Version | Check with |
-| --- | --- | --- |
-| Git | any recent | `git --version` |
-| Node.js | **22.12 or newer** (Vite and Twilio need it) | `node --version` |
-| Python | **3.12** (`sie-sdk` requires 3.12+) | `py -3.12 --version` |
-| FFmpeg | any recent build | `ffmpeg -version` |
+| Software / account | Requirement | Verify |
+|---|---|---|
+| Git | Recent version | `git --version` |
+| Node.js | 22.12 or newer | `node --version` |
+| Python | 3.12 | `py -3.12 --version` |
+| FFmpeg | Recent build; required for WhatsApp voice notes | `ffmpeg -version` |
 | ngrok | v3 | `ngrok version` |
+| MongoDB Atlas | Database and database user | Atlas dashboard |
+| Superlinked SIE | API access and model catalogue | SIE account |
+| Twilio | Account with WhatsApp Sandbox enabled | Twilio Console |
 
-Install with winget (or from each project's website):
+On Windows, the listed tools can be installed with `winget`:
 
-```bat
+```cmd
 winget install --id Git.Git -e
 winget install --id OpenJS.NodeJS.LTS -e
 winget install --id Python.Python.3.12 -e
@@ -238,859 +167,731 @@ winget install --id Gyan.FFmpeg -e
 winget install --id Ngrok.Ngrok -e
 ```
 
-Close and reopen VS Code afterwards so the new `PATH` is picked up.
+Restart VS Code after installation so that the updated PATH is available.
 
-**FFmpeg is required for WhatsApp voice notes.** Check it with
-`ffmpeg -version`. If the command is not found, download a release build from
-https://www.gyan.dev/ffmpeg/builds/, unzip it (for example to `C:\ffmpeg`)
-and set `FFMPEG_PATH=C:\ffmpeg\bin\ffmpeg.exe` in `ai-service\.env`. Once the
-AI service is running, **Settings > Automation & Connections > Advanced
-technical details** must show FFmpeg as available.
+If FFmpeg is not on PATH, install a release build from [gyan.dev](https://www.gyan.dev/ffmpeg/builds/), extract it (for example, to `C:\ffmpeg`) and set `FFMPEG_PATH=C:\ffmpeg\bin\ffmpeg.exe` in `ai-service\.env`.
 
-You also need accounts for MongoDB Atlas, Superlinked SIE, Twilio (with the
-WhatsApp Sandbox enabled) and ngrok.
+### 2. Clone the repository
 
-### 2. Get the code
-
-```bat
+```cmd
 git clone https://github.com/ganeshgembali/order_management.git
 cd order_management
 git checkout feat/multimodal-tradeflow
 ```
 
-### 3. Create the environment files
+### 3. Create environment files
 
-Environment files hold private credentials. Copy the examples, fill them in
-locally, and never commit them (`.env` is in `.gitignore`).
+Copy the example files:
 
-```bat
+```cmd
 copy backend\.env.example backend\.env
 copy ai-service\.env.example ai-service\.env
 copy frontend\.env.example frontend\.env.local
 ```
 
-Set up the admin sign-in (one admin account). In `backend\.env`:
+Do not commit these files. They contain private credentials and are covered by `.gitignore`.
 
-1. `ADMIN_EMAIL` = the email address you will sign in with.
-2. Create the password hash. You type the password twice; it is not shown and
-   not saved anywhere. Only the hash is printed:
+#### Configure the admin account
 
-   ```bat
-   cd backend
-   npm run hash-password
-   cd ..
-   ```
+Set `ADMIN_EMAIL` in `backend\.env`. Generate the password hash from the backend directory:
 
-   Copy the printed line (`ADMIN_PASSWORD_HASH=scrypt$...`) into `backend\.env`.
-   Use at least 12 characters for the password.
-3. Create the session secret and paste the output into `ADMIN_SESSION_SECRET`:
-
-   ```bat
-   node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"
-   ```
-
-Never put the password itself in any file, and do not paste the hash or secret
-into source files, screenshots or chat messages. Sessions last 12 hours.
-Changing the hash or the secret signs out every open session.
-
-Create the **AI service access key** and put the same value in both files,
-as `AI_SERVICE_API_KEY` in `backend\.env` and `ai-service\.env`:
-
-```bat
-node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
+```cmd
+cd backend
+npm run hash-password
+cd ..
 ```
 
-Without it the AI service refuses every request except `/health`.
+Enter the password when prompted. Copy the printed `ADMIN_PASSWORD_HASH=scrypt$...` line into `backend\.env`. Use a password with at least 12 characters. The plain-text password is not printed or saved by the hash command.
 
-Create the **customer portal secret** (a different value) and put it in
-`PORTAL_SESSION_SECRET` in `backend\.env`. Without it the Customer Portal
-is switched off:
+Generate the admin session secret and set it as `ADMIN_SESSION_SECRET` in `backend\.env`:
 
-```bat
+```cmd
 node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"
 ```
 
-#### MongoDB Atlas
+Admin sessions last 12 hours. Changing the password hash or session secret signs out existing admin sessions.
 
-1. Create a cluster, then a database user under **Database Access** with
-   read/write rights on your application database.
-2. Under **Network Access**, add your current IP address.
-3. Under **Connect > Drivers**, copy the connection string and put it in
-   `MONGODB_URI` in `backend\.env`, with the database name in the path, for
-   example `mongodb+srv://<user>:<password>@<cluster-host>/tradeflow`.
-   URL-encode special characters in the password.
+#### Configure the AI service key
 
-The backend creates its indexes on startup and records any existing customer
-balances as opening-balance ledger entries (safe to repeat).
+Generate one key and use the same value for `AI_SERVICE_API_KEY` in both `backend\.env` and `ai-service\.env`:
 
-#### SIE (Superlinked) API and models
+```cmd
+node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
+```
 
-One `SIE_API_KEY` is used for every model. In `ai-service\.env` set
-`SIE_BASE_URL`, `SIE_API_KEY` and `SIE_LLM_MODEL` (your Qwen model, for example
-`Qwen/Qwen3.8-27B-FP8`). The example file already contains
-`SIE_EMBEDDING_MODEL=BAAI/bge-m3`, `SIE_OCR_MODEL=zai-org/GLM-OCR` and
-`SIE_STT_MODEL=openai/whisper-large-v3-turbo`. See [SIE models](#sie-models)
-for the optional settings and cost limits.
+The AI service requires this key for requests other than `/health`.
 
-#### Environment variables
+#### Configure the Customer Portal
 
-Names only; never commit the values.
+Generate a separate secret and set it as `PORTAL_SESSION_SECRET` in `backend\.env`:
 
-| File | Variable | Required | Purpose |
-| --- | --- | --- | --- |
-| `backend\.env` | `MONGODB_URI` | yes | MongoDB Atlas connection string |
-| `backend\.env` | `ADMIN_EMAIL`, `ADMIN_PASSWORD_HASH`, `ADMIN_SESSION_SECRET` | yes | Admin sign-in: email, password hash from `npm run hash-password`, signing secret (32+ characters) |
-| `backend\.env` | `ALLOW_LEGACY_ADMIN_TOKEN`, `ADMIN_API_TOKEN` | temporary | Set `ALLOW_LEGACY_ADMIN_TOKEN=1` only while moving from the old token; remove both afterwards |
-| `backend\.env` | `TRUST_PROXY_HOPS` | optional | Proxies in front of the backend. Empty: 1 on Render, 0 elsewhere. Set `1` behind ngrok |
-| `backend\.env` | `AI_SERVICE_API_KEY` | yes | Shared key sent to the AI service; same value as in `ai-service\.env` |
-| `backend\.env` | `PORTAL_SESSION_SECRET` | for the Customer Portal | Signs customer sessions (32+ characters, different from `ADMIN_SESSION_SECRET`) |
-| `backend\.env` | `PORTAL_SESSION_TTL_HOURS`, `PORTAL_INVITE_TTL_HOURS`, `AUTH_FAILURE_DELAY_MS` | optional | Customer session length (12 h), invitation link life (72 h), extra delay after failed sign-ins |
-| `backend\.env` | `AI_SERVICE_URL` | yes | `http://127.0.0.1:8000` |
-| `backend\.env` | `FRONTEND_ORIGIN` | yes | Allowed dashboard origins, comma separated: `http://localhost:5173` locally, plus your Vercel URL when deployed |
-| `backend\.env` | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_WHATSAPP_FROM` | for WhatsApp | Twilio account and sender (`whatsapp:+14155238886` for the Sandbox) |
-| `backend\.env` | `TWILIO_WEBHOOK_PUBLIC_URL` | for WhatsApp | `https://<ngrok-domain>/webhooks/twilio/whatsapp`, exactly as entered in Twilio |
-| `backend\.env` | `TWILIO_SANDBOX_TEST_MODE`, `TWILIO_SANDBOX_EXPECTED_FROM`, `TWILIO_SANDBOX_ALLOWED_TO` | for Sandbox replies | Sandbox sending. List **every** test phone number, comma separated, or replies to unlisted numbers are blocked |
-| `backend\.env` | `TWILIO_REMINDER_CONTENT_SID` | optional | Approved template for payment reminders outside the 24-hour window |
-| `backend\.env` | `PORT`, `AI_SERVICE_TIMEOUT_MS`, `PRODUCT_AUTO_SELECT_SCORE`, `PRODUCT_AMBIGUITY_GAP`, `PRODUCT_LEXICAL_MIN_SCORE`, `PRODUCT_SEMANTIC_MIN_SCORE`, `PRODUCT_SEMANTIC_AUTOSELECT`, `PRODUCT_RERANK_CONFIDENCE_THRESHOLD`, `PRODUCT_SEARCH_REFRESH_DISABLED` | optional | Working defaults in the example file. `PRODUCT_MATCH_THRESHOLD` is no longer used |
-| `backend\.env` | `MEDIA_STORAGE_DIR`, `MEDIA_RETENTION_DAYS`, `MEDIA_JOB_MAX_ATTEMPTS`, `MEDIA_SEND_ACK`, `MEDIA_WORKER_DISABLED`, `REQUIRE_TEXT_ORDER_CONFIRMATION` | optional | Media worker, storage and confirmation behaviour |
-| `ai-service\.env` | `AI_SERVICE_API_KEY` | yes | Same value as in `backend\.env`; only the backend may call the AI service |
-| `ai-service\.env` | `SIE_BASE_URL`, `SIE_API_KEY`, `SIE_LLM_MODEL` | yes | SIE endpoint, key and Qwen model |
-| `ai-service\.env` | `SIE_EMBEDDING_MODEL`, `SIE_OCR_MODEL`, `SIE_STT_MODEL` | yes | Embeddings (1024-d), OCR and speech-to-text |
-| `ai-service\.env` | `FFMPEG_PATH` | if `ffmpeg` is not on `PATH` | Full path to `ffmpeg.exe` |
-| `ai-service\.env` | `SIE_PDF_OCR_MODEL`, `SIE_VISION_MODEL`, `MEDIA_*`, `LOCAL_STT_FALLBACK`, `SIE_TIMEOUT_SECONDS` | optional | PDF OCR override, package photos, cost limits, local STT fallback |
-| `frontend\.env.local` | `VITE_API_BASE_URL` | production only | Backend URL baked into the dashboard build. Leave empty locally (uses `http://localhost:5000`) |
-| `backend\.env` (tests only) | `TEST_MONGO_URI`, `TEST_MONGO_EXPECTED_DATABASE`, `TEST_MONGO_ALLOWED_HOSTNAME`, `RUN_ISOLATED_WORKFLOW_TESTS` | tests | Dedicated test database for `npm run test:workflow` |
+```cmd
+node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"
+```
 
-### 4. Install dependencies (once)
+This secret must be different from `ADMIN_SESSION_SECRET`. The portal is disabled when it is not configured.
 
-```bat
+### 4. Configure MongoDB Atlas
+
+1. Create a MongoDB Atlas cluster.
+2. Create a database user with read/write access to the application database.
+3. Add your current IP address under **Network Access**.
+4. Open **Connect → Drivers** and copy the connection string.
+5. Set the connection string as `MONGODB_URI` in `backend\.env`. Include the database name in the URI path.
+
+Example format:
+
+```text
+mongodb+srv://<user>:<password>@<cluster-host>/tradeflow
+```
+
+URL-encode special characters in the database password. The backend creates its indexes on startup and records existing non-zero customer balances as opening-balance ledger entries. This migration is safe to run again.
+
+### 5. Configure Superlinked SIE
+
+In `ai-service\.env`, set:
+
+- `SIE_BASE_URL`
+- `SIE_API_KEY`
+- `SIE_LLM_MODEL`
+
+The same `SIE_API_KEY` is used for the configured SIE models. The example environment file includes defaults for embeddings, OCR and speech-to-text; see [AI models and media processing](#ai-models-and-media-processing).
+
+### 6. Install dependencies
+
+Run the following commands from the repository root, using separate command blocks as shown:
+
+```cmd
 cd ai-service
 py -3.12 -m venv .venv
 .venv\Scripts\python.exe -m pip install --upgrade pip
 .venv\Scripts\python.exe -m pip install -r requirements.txt
+```
+
+```cmd
 cd ..\backend
 npm ci
 npm run import:sample-catalogue
 npm run migrate:credit
+```
+
+```cmd
 cd ..\frontend
 npm ci
 cd ..
 ```
 
-`import:sample-catalogue` adds the 70-product sample catalogue (existing
-products are left unchanged). Both backend scripts need `MONGODB_URI`.
+`npm run import:sample-catalogue` adds the 70-product sample catalogue without overwriting existing products. Both backend setup scripts require `MONGODB_URI` to be configured.
 
-### 5. ngrok (once)
+### 7. Configure ngrok
 
-Sign in at https://dashboard.ngrok.com, copy your authtoken, then:
+Sign in to [ngrok](https://dashboard.ngrok.com), copy your authtoken and run:
 
-```bat
+```cmd
 ngrok config add-authtoken <your-ngrok-authtoken>
 ```
 
-Under **Domains**, claim your free static domain (for example
-`your-name.ngrok-free.app`). A static domain keeps the same URL after every
-restart, so Twilio, `TWILIO_WEBHOOK_PUBLIC_URL` and Vercel do not need
-updating each time.
+Claiming a static ngrok domain is recommended. It keeps the public webhook URL stable across restarts. Without a static domain, the forwarding URL can change each time ngrok starts.
 
-### 6. Start the four services
+### 8. Start the services
 
-Start them in this order, each in its own VS Code terminal tab, from the
-repository root.
+Start each service in its own terminal, from the repository root.
 
-```bat
-:: Tab 1 - AI service
+**Terminal 1 — AI service**
+
+```cmd
 cd ai-service
 .venv\Scripts\python.exe -m uvicorn app:app --host 127.0.0.1 --port 8000
 ```
 
-```bat
-:: Tab 2 - backend (also runs the media worker)
+**Terminal 2 — Express backend and media worker**
+
+```cmd
 cd backend
 npm start
 ```
 
-```bat
-:: Tab 3 - dashboard
+**Terminal 3 — React dashboard**
+
+```cmd
 cd frontend
 npm run dev
 ```
 
-```bat
-:: Tab 4 - tunnel to the backend (use your static domain)
+**Terminal 4 — ngrok tunnel**
+
+```cmd
 ngrok http --url=your-name.ngrok-free.app 5000
 ```
 
-On older ngrok v3 releases use `--domain=` instead of `--url=`.
+Replace `your-name.ngrok-free.app` with your claimed domain. On older ngrok v3 releases, use `--domain=` instead of `--url=`. Without a static domain, use `ngrok http 5000` and copy the HTTPS forwarding address shown in the terminal.
 
-```bat
+### 9. Verify the local setup
+
+| Service | URL / command | Expected result |
+|---|---|---|
+| AI service | `http://127.0.0.1:8000/health` | `{"status":"ok"}` |
+| Backend | `http://localhost:5000/health` | `{"status":"ok"}` |
+| Dashboard | `http://localhost:5173` | Admin sign-in page |
+| Customer Portal | `http://localhost:5173/portal` | Customer sign-in page; invite a customer first |
+| Model catalogue check | `cd ai-service` then `.venv\Scripts\python.exe verify_sie_models.py --catalogue` | Lists account-accessible models without using credits |
+
+The AI service's `/config` endpoint requires the service key, so a request without it should return `401`. In the dashboard, **Settings → Automation & Connections** shows the connection status for the AI service, WhatsApp, attachment processing and product search.
+
+### 10. Add products before testing orders
+
+A new database is not automatically populated with a business catalogue. In the dashboard, open **Products & Stock** and add each product with:
+
+- A unique product code and product name
+- Unit, actual price and current stock
+- A low-stock alert level
+- Useful alternative names (aliases), including local-language names where relevant
+- Brand and pack size when they distinguish one product from another
+
+Active products are embedded when they are created or updated. Keep catalogue prices and stock accurate because order totals and availability checks use the values stored in MongoDB.
+
+---
+
+## Environment configuration
+
+The following table groups the main variables. Refer to `backend/.env.example`, `ai-service/.env.example` and `frontend/.env.example` for the complete settings and defaults. **Never publish the values of secrets.**
+
+### Backend — `backend/.env`
+
+| Variable | Required / use | Purpose |
+|---|---|---|
+| `MONGODB_URI` | Required | MongoDB Atlas connection string. |
+| `ADMIN_EMAIL` | Required | Admin sign-in email. |
+| `ADMIN_PASSWORD_HASH` | Required | Password hash generated by `npm run hash-password`. |
+| `ADMIN_SESSION_SECRET` | Required | Signs admin sessions; use a random secret of at least 32 characters. |
+| `AI_SERVICE_API_KEY` | Required | Shared key used by the backend to call the AI service. |
+| `AI_SERVICE_URL` | Required | AI service base URL; locally `http://127.0.0.1:8000`. |
+| `FRONTEND_ORIGIN` | Required | Comma-separated allowed dashboard origins. |
+| `PORTAL_SESSION_SECRET` | Customer Portal | Separate secret for customer sessions; at least 32 characters. |
+| `PORTAL_SESSION_TTL_HOURS`, `PORTAL_INVITE_TTL_HOURS` | Optional | Customer session and invitation-link lifetimes; invitation links default to 72 hours. |
+| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_WHATSAPP_FROM` | WhatsApp | Twilio account and sender details. |
+| `TWILIO_WEBHOOK_PUBLIC_URL` | WhatsApp | Public webhook URL ending in `/webhooks/twilio/whatsapp`. |
+| `TWILIO_SANDBOX_TEST_MODE`, `TWILIO_SANDBOX_EXPECTED_FROM`, `TWILIO_SANDBOX_ALLOWED_TO` | Sandbox testing | Restricts Sandbox replies to explicitly allowlisted test numbers. |
+| `TWILIO_REMINDER_CONTENT_SID` | Optional | Approved WhatsApp template for reminders outside the 24-hour service window. |
+| `TRUST_PROXY_HOPS` | Optional | Proxy configuration; use `1` behind ngrok. Render defaults to `1` when its `RENDER` variable is present. |
+| `MEDIA_STORAGE_DIR`, `MEDIA_RETENTION_DAYS`, `MEDIA_JOB_MAX_ATTEMPTS` | Optional | Media storage, retention and retry configuration. |
+| `MEDIA_SEND_ACK`, `MEDIA_WORKER_DISABLED`, `REQUIRE_TEXT_ORDER_CONFIRMATION` | Optional | Media worker and order-confirmation behavior. |
+| `PRODUCT_AUTO_SELECT_SCORE`, `PRODUCT_AMBIGUITY_GAP`, `PRODUCT_LEXICAL_MIN_SCORE`, `PRODUCT_SEMANTIC_MIN_SCORE`, `PRODUCT_SEMANTIC_AUTOSELECT`, `PRODUCT_RERANK_CONFIDENCE_THRESHOLD` | Optional | Product matching and selection thresholds. |
+| `AI_SERVICE_TIMEOUT_MS`, `PORT` | Optional | AI request timeout and backend port. Render supplies `PORT` in deployment. |
+
+`PRODUCT_MATCH_THRESHOLD` is no longer used. Do not add it to new configurations.
+
+### AI service — `ai-service/.env`
+
+| Variable | Required / use | Purpose |
+|---|---|---|
+| `AI_SERVICE_API_KEY` | Required | Must match the key configured in `backend/.env`. |
+| `SIE_BASE_URL`, `SIE_API_KEY`, `SIE_LLM_MODEL` | Required | SIE endpoint, API key and language model. |
+| `SIE_EMBEDDING_MODEL`, `SIE_OCR_MODEL`, `SIE_STT_MODEL` | Required defaults | Embeddings, OCR and speech-to-text model selection. |
+| `FFMPEG_PATH` | Conditional | Full path to `ffmpeg.exe` when FFmpeg is not available on PATH. |
+| `SIE_PDF_OCR_MODEL`, `SIE_VISION_MODEL` | Optional | PDF OCR override and optional package-photo vision model. |
+| `MEDIA_*`, `LOCAL_STT_FALLBACK`, `SIE_TIMEOUT_SECONDS` | Optional | Media limits, local transcription fallback and model timeout. |
+
+### Frontend — `frontend/.env.local`
+
+| Variable | Required / use | Purpose |
+|---|---|---|
+| `VITE_API_BASE_URL` | Production | Public backend URL baked into the Vite build. Leave empty for local development; the frontend then uses `http://localhost:5000`. |
+
+### Test-only backend variables
+
+| Variables | Purpose |
+|---|---|
+| `TEST_MONGO_URI`, `TEST_MONGO_EXPECTED_DATABASE`, `TEST_MONGO_ALLOWED_HOSTNAME` | Restrict workflow tests to a dedicated MongoDB test database. |
+| `RUN_ISOLATED_WORKFLOW_TESTS` | Explicitly enables the isolated workflow test suite. |
+| `REINDEX_TEST_MONGO_URI`, `REINDEX_TEST_EXPECTED_DATABASE`, `REINDEX_TEST_ALLOWED_HOSTNAME` | Restrict the product reindex test command to a dedicated reindex database. |
+
+---
+
+## AI models and media processing
+
+One `SIE_API_KEY` is used for all SIE model requests. Each task has its own model setting in `ai-service/.env`.
+
+| Task | Setting | Default / behavior |
+|---|---|---|
+| Extraction, intent classification, reranking, replies and order edits | `SIE_LLM_MODEL` | Your configured Qwen model. |
+| Embeddings | `SIE_EMBEDDING_MODEL` | `BAAI/bge-m3` (1024 dimensions). |
+| Photo and scanned-page OCR | `SIE_OCR_MODEL` | `zai-org/GLM-OCR`. |
+| Scanned PDF pages | `SIE_PDF_OCR_MODEL` | Falls back to `SIE_OCR_MODEL`; `lightonai/LightOnOCR-2-1B` is an optional choice for table layout. |
+| Voice notes | `SIE_STT_MODEL` | `openai/whisper-large-v3-turbo`. |
+| Package photos | `SIE_VISION_MODEL` | Empty by default; only used when the configured catalogue supports image input. |
+
+The configured OCR, speech-to-text and vision models have not been verified against every live SIE account. Check the model catalogue and run an estimate before relying on them.
+
+From `ai-service`:
+
+```cmd
+.venv\Scripts\python.exe verify_sie_models.py --catalogue
+.venv\Scripts\python.exe verify_sie_models.py --estimate
 ```
 
-Without a static domain, run `ngrok http 5000` and copy the `https://...`
-forwarding address it prints.
+To make a minimal real request to the configured chat, embedding, OCR and speech-to-text models (this uses a few credits):
 
-### 7. Check that each service is running
-
-| Service | Open or run | Expected |
-| --- | --- | --- |
-| AI service | http://127.0.0.1:8000/health | `{"status":"ok"}` |
-| AI service key | `curl http://127.0.0.1:8000/config` | `401` (the key is required); the dashboard check below shows the models |
-| Backend | http://localhost:5000/health | `{"status":"ok"}`; Tab 2 shows `MongoDB connected` and `Media processing worker started.` |
-| Backend through ngrok | `curl -H "ngrok-skip-browser-warning: true" https://your-name.ngrok-free.app/health` | `{"status":"ok"}` |
-| Dashboard | http://localhost:5173 | "Welcome back" sign-in page; sign in with `ADMIN_EMAIL` and your password |
-| Customer Portal | http://localhost:5173/portal | "Sign in to order" page (invite a customer first, see [Customer Portal](#customer-portal)) |
-| Models (optional) | `cd ai-service` then `.venv\Scripts\python.exe verify_sie_models.py --catalogue` | models listed; uses no credits |
-
-Inside the dashboard, **Settings > Automation & Connections** shows whether the
-AI service, WhatsApp, attachment reading and product search are working. The
-model names and limits are under **Advanced technical details** on that tab.
-
-### 8. Connect the Twilio WhatsApp Sandbox
-
-1. In `backend\.env` set `TWILIO_WEBHOOK_PUBLIC_URL=https://your-name.ngrok-free.app/webhooks/twilio/whatsapp`,
-   plus `TWILIO_SANDBOX_TEST_MODE=1`,
-   `TWILIO_SANDBOX_EXPECTED_FROM=whatsapp:+14155238886` and
-   `TWILIO_SANDBOX_ALLOWED_TO=whatsapp:+91XXXXXXXXXX` (every test phone,
-   comma separated). Restart the backend (Tab 2).
-2. In the Twilio Console, open **Messaging > Try it out > Send a WhatsApp
-   message > Sandbox settings** and set **When a message comes in** to the same
-   URL with method **POST**.
-3. From each test phone, send the Sandbox join phrase shown in the console to
-   `+1 415 523 8886`.
-
-More detail is in [Connect the Twilio WhatsApp Sandbox](#connect-the-twilio-whatsapp-sandbox).
-
-### 9. Try an order
-
-Use a phone that joined the Sandbox and is listed in `TWILIO_SANDBOX_ALLOWED_TO`.
-
-| Test | What to send | What should happen |
-| --- | --- | --- |
-| Text order | `I need 20 bags of basmati rice` | A new number is first asked for a name. Then an order receipt; the order appears under **Orders** as *Pending approval*. |
-| Voice note | Hold the mic and say "Send me twenty bags of basmati rice and five tins of sunflower oil" | "I received your voice note..." then a summary starting "From your voice note, I understood your order as:". Reply `CONFIRM`. |
-| Photo | A clear photo of a written or printed list, e.g. "Basmati Rice - 20 bags" | Same flow with "From your photo...". |
-| PDF | A purchase order PDF with product lines | Same flow with "From your PDF...". |
-| Correction | Before confirming: `change rice to 25 bags`, `remove sunflower oil` | An updated summary; nothing is ordered until `CONFIRM`. |
-| Status | `What is my order status?` | Order number, items, total and status. |
-
-Then approve or reject the order in **Orders**. Photos, voice notes and PDFs
-appear in **Customer Messages** with their preview, extracted text and
-status; files that could not be read are listed in **Settings > Message
-Attachments** with a **Read again** button.
-
-## Moving to email and password sign-in
-
-Earlier versions signed in with `ADMIN_API_TOKEN`. To move an existing setup:
-
-1. Pull the new code and run `npm install` in `backend` (no new packages are
-   needed, the commands only use Node's built-in `crypto`).
-2. In `backend`, run `npm run hash-password`, type the new password twice and
-   copy the printed `ADMIN_PASSWORD_HASH=...` line.
-3. Create a secret:
-   `node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"`
-4. Set these on the backend (locally in `backend\.env`, on Render under
-   **Environment**):
-
-   | Name | Value |
-   | --- | --- |
-   | `ADMIN_EMAIL` | your sign-in email |
-   | `ADMIN_PASSWORD_HASH` | the printed hash (starts with `scrypt$`) |
-   | `ADMIN_SESSION_SECRET` | the printed secret |
-   | `ALLOW_LEGACY_ADMIN_TOKEN` | `0` (or `1` only while scripts still use the old token) |
-
-5. Remove `ADMIN_API_TOKEN` once nothing uses it, and remove
-   `PRODUCT_MATCH_THRESHOLD` (no longer read). If you set
-   `PRODUCT_AMBIGUITY_GAP=0.08` from the old example, change it to `0.12` or
-   delete it.
-6. Restart the backend and redeploy the dashboard, then sign in with the
-   email and password.
-
-## Upgrading to the Customer Portal release
-
-No data is changed or deleted. In order:
-
-1. **AI service key.** Create one value
-   (`node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"`)
-   and set `AI_SERVICE_API_KEY` to it on **both** the AI service and the
-   backend. Deploy the AI service and the backend together: until both have
-   the key, AI features (extraction, search by meaning, attachments) fail
-   while text product search keeps working.
-2. **Portal secret.** Set `PORTAL_SESSION_SECRET` on the backend (32+
-   characters, different from `ADMIN_SESSION_SECRET`).
-3. **Deploy the backend.** On start it replaces the order index
-   `one_order_per_source` with `one_order_per_whatsapp_message` (needed so
-   orders without a WhatsApp message can exist) and creates the new
-   collections `customer_accounts`, `portal_invitations`,
-   `portal_order_requests`, `auth_sessions` and `login_attempts`. The log
-   shows "Replaced the order index ..." once. Existing orders keep their
-   origin "WhatsApp".
-4. **Everyone signs in again once.** Admin sessions are now stored in
-   MongoDB, so sessions issued by the previous version are no longer
-   accepted.
-5. **Redeploy the dashboard on Vercel** (no new Vercel variables). The
-   existing rewrite in `frontend/vercel.json` already serves `/portal` and
-   its pages.
-
-**Rolling back** to the previous release after portal orders exist: the
-older release tries to rebuild the unique index `one_order_per_source`,
-which fails at start-up because portal orders have no WhatsApp message. Before
-starting the older release, run in the MongoDB shell (Atlas > Collections >
-`orders` > Indexes, or `mongosh`):
-`db.orders.createIndex({ originalMessageId: 1, conversationId: 1 }, { unique: true, name: "one_order_per_source", partialFilterExpression: { originalMessageId: { $type: "objectId" } } })`.
-This keeps the older release's index name with the safe partial rule. Portal
-orders stay in the database but the older release cannot show their origin.
-
-## Deploying the backend and AI service to Render
-
-The backend (Express) and AI service (FastAPI) run as two Render **Web
-Services** from this repository; the dashboard stays on Vercel.
-
-```
-Browser ──> Vercel (dashboard) ──> https://<backend>.onrender.com ──> https://<ai-service>.onrender.com
-Twilio ───> https://<backend>.onrender.com/webhooks/twilio/whatsapp
+```cmd
+.venv\Scripts\python.exe verify_sie_models.py --smoke-test
 ```
 
-### AI service
+Optional flags include `--image my_photo.jpg`, `--audio my_voice.ogg`, `--only ocr,stt` and `--provision-timeout 300`. Use small sample files when testing.
 
-| Setting | Value |
-| --- | --- |
-| Runtime | Python 3 |
-| Root Directory | `ai-service` |
-| Build Command | `pip install -r requirements.txt` |
-| Start Command | `uvicorn app:app --host 0.0.0.0 --port $PORT` |
-| Health Check Path | `/health` |
-| Environment | `AI_SERVICE_API_KEY`, `SIE_BASE_URL`, `SIE_API_KEY`, `SIE_LLM_MODEL`, `SIE_EMBEDDING_MODEL`, `SIE_OCR_MODEL`, `SIE_STT_MODEL`, plus any optional `SIE_*` / `MEDIA_*` settings from `ai-service/.env.example`; `PYTHON_VERSION=3.12.x` |
+### Voice notes and FFmpeg
 
-After the first deploy, `https://<ai-service>.onrender.com/health` returns
-`{"status":"ok"}` and `/config` returns `401` without the key (that is
-correct). Once the backend is deployed, **Settings > Automation &
-Connections** shows the AI service as connected; under **Advanced technical
-details** check that the SIE key is configured and FFmpeg is available. If
-FFmpeg is not available, voice notes cannot be converted; photos, PDFs and
-text still work. Render's Python runtime is not guaranteed to include
-FFmpeg; if it shows as unavailable, deploy the AI service as a Docker service
-with FFmpeg installed (`apt-get install -y ffmpeg`) or set `FFMPEG_PATH`.
+WhatsApp voice notes arrive as OGG/Opus. The AI service checks Ogg pages and CRCs, rejects incomplete or damaged recordings, and uses FFmpeg to convert valid audio to 16 kHz, mono, 16-bit PCM WAV before sending it to Whisper.
 
-### Backend
+FFmpeg is required for WhatsApp voice-note conversion. Without it, voice-note processing reports `FFMPEG_UNAVAILABLE`; WAV and MP3 files can still be sent without conversion. After installing FFmpeg, verify it with `ffmpeg -version` and restart the AI service.
 
-| Setting | Value |
-| --- | --- |
-| Runtime | Node |
-| Root Directory | `backend` |
-| Build Command | `npm ci` |
-| Start Command | `npm start` |
-| Health Check Path | `/health` |
+An optional local Faster-Whisper fallback can be installed from `ai-service`:
 
-Environment variables:
-
-| Name | Value |
-| --- | --- |
-| `MONGODB_URI` | MongoDB Atlas connection string (allow Render's outbound IPs, or `0.0.0.0/0`, under Atlas **Network Access**) |
-| `AI_SERVICE_URL` | `https://<ai-service>.onrender.com` (no trailing slash) |
-| `AI_SERVICE_TIMEOUT_MS`, `MEDIA_AI_TIMEOUT_MS` | `60000` and `150000` (cold starts are slow) |
-| `FRONTEND_ORIGIN` | `https://<your-app>.vercel.app` (comma-separate several; add `http://localhost:5173` if you also develop locally) |
-| `ADMIN_EMAIL`, `ADMIN_PASSWORD_HASH`, `ADMIN_SESSION_SECRET` | see [Moving to email and password sign-in](#moving-to-email-and-password-sign-in) |
-| `AI_SERVICE_API_KEY` | the same value as on the AI service |
-| `PORTAL_SESSION_SECRET` | random, 32+ characters, different from `ADMIN_SESSION_SECRET` (turns the Customer Portal on) |
-| `TRUST_PROXY_HOPS` | `1` (also the default when Render's `RENDER` variable is present) |
-| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_WHATSAPP_FROM` | as before |
-| `TWILIO_WEBHOOK_PUBLIC_URL` | `https://<backend>.onrender.com/webhooks/twilio/whatsapp` |
-| `TWILIO_SANDBOX_TEST_MODE`, `TWILIO_SANDBOX_EXPECTED_FROM`, `TWILIO_SANDBOX_ALLOWED_TO` | as before, if you use the Sandbox |
-| `MEDIA_STORAGE_DIR` | a mounted Render Disk path (for example `/var/data/media`) if you attach one |
-
-Do not set `PORT`; Render provides it. Then, in the Twilio Sandbox settings,
-set **When a message comes in** to the same `TWILIO_WEBHOOK_PUBLIC_URL`
-(HTTP POST).
-
-### Dashboard on Vercel
-
-Set `VITE_API_BASE_URL=https://<backend>.onrender.com` in Vercel and redeploy
-(details below). Sign in with `ADMIN_EMAIL` and your password.
-
-### Check after deploying
-
-1. `https://<backend>.onrender.com/health` returns `{"status":"ok"}`.
-2. The backend log shows `MongoDB connected` and `Media processing worker started.`
-3. The Vercel dashboard shows "Welcome back"; sign-in works.
-   `https://<your-app>.vercel.app/portal` shows "Sign in to order".
-4. **Settings > Automation & Connections** shows the AI service and WhatsApp
-   as connected and product search as ready (a few minutes after the first
-   start, the background job finishes the search index).
-5. Send "I need 20 bags of basmati rice" from a Sandbox phone.
-6. Invite a test customer to the portal (Customers > customer > Customer
-   Portal), open the link in a private window, set a password, place an
-   order, and check it appears in **Orders** as "Customer Portal".
-
-### Render notes
-
-- **Free instances sleep** after inactivity; the first request (and the
-  first WhatsApp message) can take 30-60 seconds. Twilio may time out on that
-  first webhook; a paid instance avoids this.
-- **Files:** a Render service's own disk is wiped on every deploy and
-  restart. Attach a Render Disk and point `MEDIA_STORAGE_DIR` at it to keep
-  customer photos, voice notes and PDFs. Extracted text and orders are in
-  MongoDB either way.
-- **Sessions and sign-in limits are stored in MongoDB** (`auth_sessions`,
-  `login_attempts`), so sign-outs and lockouts survive restarts and work with
-  more than one backend instance. MongoDB removes expired records itself.
-- **AI service access:** the AI service accepts only requests carrying
-  `AI_SERVICE_API_KEY`. For extra isolation you can also run it as a Render
-  Private Service and use its internal address in `AI_SERVICE_URL`.
-
-## Deploying the dashboard to Vercel
-
-The React dashboard (`frontend`) is a static Vite build and can be hosted on
-Vercel. The backend and AI service are **not** deployed to Vercel; for the
-demo they keep running on your laptop behind ngrok.
-
-```
-Browser ──> Vercel (dashboard, static files)
-   └──────> https://your-name.ngrok-free.app ──> laptop: backend :5000 ──> AI service :8000
-Twilio ───> https://your-name.ngrok-free.app/webhooks/twilio/whatsapp
+```cmd
+.venv\Scripts\python.exe -m pip install faster-whisper
 ```
 
-### Vercel project settings
+Then set `LOCAL_STT_FALLBACK=faster-whisper` and, optionally, `LOCAL_STT_MODEL=small` in `ai-service/.env`. This fallback is used only when SIE speech-to-text fails.
 
-Import `ganeshgembali/order_management` in Vercel (**Add New > Project**) and
-enter:
+### Cost and file handling
 
-| Setting | Value |
-| --- | --- |
-| Framework Preset | Vite |
-| Root Directory | `frontend` |
-| Build Command | `npm run build` |
-| Output Directory | `dist` |
-| Install Command | `npm ci` (default) |
-| Production Branch (Settings > Git) | `feat/multimodal-tradeflow` |
-| Node.js version (Settings > General) | 22.x |
+Media size, page count, OCR page count and voice duration limits are enforced before model calls using the `MEDIA_*` settings. Text-based PDFs are processed with PyMuPDF without a model call. Vision is used only when OCR finds almost no text. SIE request IDs and credit usage are logged as `sie_usage`; prompts, files and keys are not logged.
 
-`frontend/vercel.json` sets the same framework, build command and output
-directory, and rewrites every path to `index.html`. The dashboard uses
-`#/page` addresses, so the rewrite is not strictly required, but it keeps
-reloads and shared links working.
+Stored media files are deleted after `MEDIA_RETENTION_DAYS`. Extracted text and media job history are retained.
 
-### Environment variable
+---
 
-In **Settings > Environment Variables** add, for *Production* (and *Preview*
-if you use preview deployments):
+## Admin dashboard
 
-| Name | Value |
-| --- | --- |
-| `VITE_API_BASE_URL` | `https://<backend>.onrender.com`, or `https://your-name.ngrok-free.app` for the laptop setup (no trailing slash) |
+The dashboard uses a light navy-and-teal interface with a grouped, collapsible sidebar. On tablets and phones, the sidebar becomes a slide-out drawer. The dashboard uses backend data rather than sample figures. Pages use hash-based addresses such as `#/orders` and `#/settings`, supporting reloads and browser Back navigation. Animations respect the operating system's reduced-motion preference.
 
-Vite reads this at **build time**, so redeploy (**Deployments > ... >
-Redeploy**) after changing it. A production build without it shows "This
-build cannot sign in ("Sign-in isn't available right now"); it never falls
-back to `localhost`. Only this public URL goes into the dashboard bundle; no
-API key, database URI, Twilio credential, password or SIE secret is used by
-the frontend. After sign-in, the 12-hour session is kept in that browser tab
-only (`sessionStorage`).
+| Page | Main capabilities |
+|---|---|
+| **Business Overview** | Attention alerts, key figures, 14-day approved-sales chart, order pipeline, recent orders, attachments, low stock, customer activity and recent payments. |
+| **Orders** | Status tabs and counts, search, payment filters, order details, approval with payment mode, rejection with reason and invoice PDF. |
+| **Products & Stock** | Product search, category and stock filters, product forms, aliases, low-stock levels and product search status. |
+| **Customers** | Customer summaries, credit terms, due status, account statement, orders and messages. |
+| **Payments & Credit** | Outstanding balances, overdue accounts, recent payments and payment reminders. |
+| **Customer Messages** | WhatsApp threads, photo/audio/PDF previews, extracted text, transcripts, product-match explanations and confirmation state. |
+| **Reports** | Daily, weekly and monthly sales, product/customer sales, outstanding debt, collections and low stock; CSV export. |
+| **Settings** | Business profile, connection settings, model details, files to review, attachment retries and Activity History. |
 
-### Allow the Vercel domain in the backend (CORS)
+The dashboard uses human-readable labels while stored status values remain unchanged. For example, `PENDING_APPROVAL` appears as **Awaiting Your Approval**, `NO_MATCH` as **No Suitable Product Found**, and `AMBIGUOUS` as **Product Needs Confirmation**.
 
-After the first deployment, copy the domain Vercel assigned (for example
-`https://order-management-xyz.vercel.app`) and add it to `FRONTEND_ORIGIN` in
-`backend\.env`, keeping the local one:
+Admin actions are recorded in `audit_logs` and displayed under Activity History. Logged actions include order approvals and rejections, payments, reversals, adjustments, credit changes, price and stock changes, product selections, remembered aliases, settings changes, attachment retries and reminders.
 
-```
-FRONTEND_ORIGIN=http://localhost:5173,https://order-management-xyz.vercel.app
-```
+Payment reminders are sent only when an admin selects **Send reminder**. Inside WhatsApp's 24-hour customer-service window, they are sent as normal messages. Outside that window, an approved template is required through `TWILIO_REMINDER_CONTENT_SID`. The same customer cannot be reminded twice within 20 hours.
 
-Restart the backend. Origins must match exactly: scheme, host, no trailing
-path. Each Vercel preview deployment has its own URL; add any preview URL you
-want to use, or only use the production URL.
+---
 
-### Limitations of the laptop + ngrok arrangement
+## Customer portal
 
-- **Availability:** the dashboard on Vercel works only while your laptop is
-  on, all three local services and ngrok are running, and the laptop has
-  internet. Otherwise sign-in shows "We couldn't reach the server".
-- **URL changes:** without a static ngrok domain the address changes on every
-  restart; update `VITE_API_BASE_URL` (then redeploy), `TWILIO_WEBHOOK_PUBLIC_URL`
-  and the Twilio Sandbox URL each time.
-- **ngrok free plan:** limited bandwidth and requests per month, and a
-  browser warning page that the dashboard skips by sending the
-  `ngrok-skip-browser-warning` header. API calls from tools other than the
-  dashboard need the same header.
-- **Performance:** every dashboard request travels to your laptop, so pages
-  load slower than a hosted backend, and large photos or PDFs depend on your
-  upload speed.
-- **Security:** anyone with the dashboard URL can reach the sign-in page; data
-  is protected by the admin email and password. Use a long password, and
-  change it (new `ADMIN_PASSWORD_HASH`) after sharing a demo. Repeated wrong
-  passwords are blocked for 15 minutes. Your laptop's backend is reachable
-  from the internet while ngrok runs.
-- **Data and media:** customer media is stored on your laptop under
-  `backend\storage\media`; the database stays in MongoDB Atlas.
-- For anything beyond a demo, host the backend and AI service on a server
-  (for example a small VM or a container platform) with a fixed HTTPS
-  address.
+The Customer Portal is available at `/portal` (for example, `https://<your-app>.vercel.app/portal`). It gives registered customers a separate sign-in experience to browse the product list, build a cart, place orders and view their own orders and invoices.
 
-## Add products before testing orders
+There is **no public sign-up**. An admin grants access as follows:
 
-The application does not automatically populate a new database with a product
-catalogue. In the dashboard:
+1. Open **Customers**, select a customer and open the **Customer Portal** tab.
+2. Enter the customer's email address. Enable WhatsApp-number sign-in only after confirming that the number belongs to the customer.
+3. Create an invitation link and send it to the customer. The link works once and expires after 72 hours by default.
+4. The customer opens the link, creates a password of at least 10 characters and signs in.
 
-1. Open **Products** and add each product with its unique product code, name,
-   unit, actual price, current stock, and useful aliases.
-2. Include brand and pack size where they distinguish products.
-3. Active products are embedded automatically when created or updated. The
-   sample catalogue importer indexes active products and reports failures.
-4. To regenerate missing or outdated embeddings for existing active products,
-   configure a dedicated reindex-only test database and explicitly enable test
-   mode. Existing unchanged embeddings are skipped. The reindex database must be
-   different from the workflow integration-test database. The admin API also
-   provides a secured bulk reindex operation for normal application use.
+An admin can create a password-reset link, sign out all devices or suspend portal access. Suspending access signs the customer out immediately but does not delete their records.
 
-```bat
+Portal visibility is controlled under **Settings → Customer Portal**. The business can choose whether customers can place orders, see prices, see stock (status only, exact quantities or hidden), download invoices, and view their own balance and payments. Balance and payment visibility is off by default.
+
+Portal orders use the same product, stock, credit and approval checks as WhatsApp orders. They appear in the admin Orders page as **Customer Portal** and wait for approval. Duplicate submissions of the same cart are handled idempotently. Customers may request a change or cancellation before approval; approved orders cannot be changed online. Every portal API uses the signed-in customer identity, not a customer ID supplied in the request.
+
+---
+
+## Product matching
+
+For each requested product, the backend compares the customer text with the product catalogue, including products that are currently unavailable for ordering.
+
+1. **Exact matching:** product name, product code (including forms with spaces or dashes) and saved aliases.
+2. **Normalized matching:** ignores case, punctuation and spacing; handles singular/plural forms, common abbreviations and spelling variations. Words can appear in a different order.
+3. **Meaning-based matching:** uses embeddings for products whose search index is ready. Exact and normalized matching continue to work if the AI service is unavailable.
+
+Brand, pack size and unit are checked after product identity is established, so a wrong brand does not hide the underlying product match.
+
+| Matching result | Customer experience |
+|---|---|
+| One clear match | Product is selected; text orders continue to approval, while media orders ask for confirmation. |
+| Several similar products | Customer receives a numbered list to choose from. |
+| Different brand or pack size | Customer is told which brand/size is unavailable and what alternatives exist. |
+| Different unit | Customer is asked to confirm the required unit. |
+| Product unavailable | Customer is told the product is not currently available for ordering. |
+| No relevant match | Customer is told that no catalogue product could be found. |
+
+Automatic selection requires a strong name match (`PRODUCT_AUTO_SELECT_SCORE`, default `0.9`) and a clear lead over the next candidate (`PRODUCT_AMBIGUITY_GAP`, default `0.12`). Meaning-only matches go through the AI ranker, which can select only from the products already retrieved.
+
+In **Customer Messages**, an admin can inspect why each requested product was or was not matched. For unmatched or ambiguous lines, **Choose product** lets the admin select the correct catalogue item and optionally save the customer's wording as another alias. The customer receives an updated summary and must confirm again; stock, credit and admin approval checks still apply.
+
+Adding or editing a product triggers a search-index update. Failed updates are retried by a background job every five minutes. The Products & Stock page displays each product's search status and provides **Refresh Product Search**.
+
+### Rebuilding product embeddings
+
+To regenerate missing or outdated embeddings for existing active products, use a dedicated reindex-only test database. Do not use the workflow-test database. Configure `REINDEX_TEST_MONGO_URI`, `REINDEX_TEST_EXPECTED_DATABASE`, `REINDEX_TEST_ALLOWED_HOSTNAME` and `TEST_MONGO_EXPECTED_DATABASE` in `backend/.env`. The URI database name and hostname must exactly match the expected values. Use a database-scoped user with read/write access only to that database.
+
+```cmd
 cd backend
 set REINDEX_TEST_MODE=1
 npm run reindex:products
 set REINDEX_TEST_MODE=
 ```
 
-Before running the command, configure these variables locally in
-`backend/.env`: `REINDEX_TEST_MONGO_URI`,
-`REINDEX_TEST_EXPECTED_DATABASE`, `REINDEX_TEST_ALLOWED_HOSTNAME`, and
-`TEST_MONGO_EXPECTED_DATABASE`. The URI database must exactly equal the
-expected reindex database, and its hostname must exactly match the separately
-configured allowed hostname. The reindex database must differ from the
-workflow-test database. Use a separate database-scoped user with `readWrite`
-on only the reindex database. The command displays only the validated database
-name; it never logs the URI or credentials.
+Existing unchanged embeddings are skipped. The command displays the validated database name, not the URI or credentials. For normal application use, the admin API also provides a secured bulk reindex operation.
 
-The workflow integration suite uses a fixed database named by
-`TEST_MONGO_EXPECTED_DATABASE`, not a generated database. Configure
-`TEST_MONGO_URI`, `TEST_MONGO_EXPECTED_DATABASE`, and
-`TEST_MONGO_ALLOWED_HOSTNAME` locally. The URI's database and hostname must
-exactly match those expected values. Use a separate database-scoped user with
-`readWrite` on only this workflow-test database. The database must contain no
-application data before the first run. The suite takes an ownership lock,
-clears only its known application collections, removes its test data at
-teardown, and never drops the database. A stale lock or existing data causes
-the test to abort for manual cleanup.
+---
 
-Keep catalogue prices and stock accurate; pending order totals use the values
-stored in MongoDB.
+## Orders, credit and payments
 
-## Connect the Twilio WhatsApp Sandbox
+### Order approval
 
-1. Start the backend on port `5000` (Tab 2).
-2. In Tab 4, run `ngrok http --url=your-name.ngrok-free.app 5000` (or
-   `ngrok http 5000` and copy the HTTPS forwarding address it prints).
-3. Set `TWILIO_WEBHOOK_PUBLIC_URL` to that exact address followed by
-   `/webhooks/twilio/whatsapp`, for example
-   `https://<your-ngrok-host>/webhooks/twilio/whatsapp`.
-4. Restart the backend after changing `.env`.
-5. In the Twilio Console, activate the WhatsApp Sandbox and set **When a
-   message comes in** to the same URL with method **HTTP POST**.
-6. Join the Sandbox from your test WhatsApp account using the join phrase
-   shown in the Twilio Console.
-7. For a manually initiated Sandbox test, set
-   `TWILIO_SANDBOX_TEST_MODE=1`,
-   `TWILIO_SANDBOX_EXPECTED_FROM=whatsapp:+14155238886`, and
-   `TWILIO_SANDBOX_ALLOWED_TO` to only the test number that joined the
-   Sandbox. The configured `TWILIO_WHATSAPP_FROM` must match that expected
-   Sandbox sender. With the mode unset or disabled, outbound messages from the
-   Sandbox sender are blocked. Other configured production senders retain the
-   existing production behavior.
-8. With the backend running, manually send `Hi` from the allowlisted Sandbox
-   phone. Confirm that the reply arrives only at that number. This is the
-   explicit manual invocation; automated tests never send real messages.
-   The existing webhook verifies `X-Twilio-Signature` and must remain enabled.
-   The outbound service rejects all Sandbox recipients outside the allowlist.
-   Set the mode back to `0` and clear the allowlist when this check is complete.
-9. To continue manually, send a text order. A new customer is asked for a
-   name; after registration, the original order is resumed and submitted for
-   admin approval.
+- Stock, credit and the current MongoDB product price are checked before a pending order is created.
+- Admin approval checks stock and credit again.
+- The admin chooses the payment method when approving an order.
+- Credit sales update the outstanding balance and due date after available credit is checked again.
+- Cash, UPI, bank transfer and cheque can be recorded as paid without changing the credit balance.
+- An over-limit credit sale can be approved only when the admin records a reason; the reason is stored with the order and in the ledger.
 
-The webhook validates `X-Twilio-Signature` against the configured public URL.
-Keep signature verification enabled. If ngrok assigns a new hostname, update
-both the backend environment variable and Twilio's callback setting.
+Pending orders do not reserve stock. Stock is checked when the order is created and again atomically during approval.
 
-WhatsApp permits free-form replies during the customer-service window after an
-inbound message. Out-of-window business-initiated notifications require an
-approved WhatsApp template. The current Twilio outbound service sends free-form
-text, so delayed admin approval or rejection notifications may be rejected
-outside that window. No real WhatsApp message is sent by the automated tests.
+### Credit ledger
 
-Photos, voice notes and PDFs are processed by the media worker (see
-[Multimodal ordering](#multimodal-ordering)); the customer confirms the
-extracted order before it is created.
+Customer credit profiles include whether credit is enabled, the credit limit, payment terms and account status. Customers with credit disabled or a zero limit are not automatically given credit; the order is held and the reason is shown to the customer.
 
-## Order and admin workflow
+The `credit_transactions` collection records opening balances, credit sales, payments, adjustments and reversals with the order number, date and admin identity. `Customer.outstandingAmount` is maintained as a snapshot of the ledger total. Balance changes are made through ledger entries.
 
-- New senders are registered after providing a valid name; the first message
-  is retained and processed after registration.
-- Product matching is described in [How product matching works](#how-product-matching-works).
-- Stock, credit and the MongoDB product price are checked before a pending
-  order is created.
-- Pending and held orders appear in the dashboard. Admin approval rechecks
-  stock and credit; approval/rejection notifications use the configured
-  WhatsApp provider.
-- Admin sign-in: `POST /api/auth/login` with `{ "email", "password" }`
-  returns a signed session token (HMAC-SHA256, 12 hours). Every
-  `/api/admin/*` route needs `Authorization: Bearer <token>`;
-  `GET /api/admin/session` reports the signed-in email and expiry, and
-  `POST /api/auth/logout` ends the session (`POST /api/auth/logout-all` ends
-  every admin session). Sessions are stored in MongoDB, so a sign-out
-  survives restarts; changing the password ends every session. Wrong email
-  and wrong password get the same answer. Sign-in attempts are limited to 5
-  failures per address and 50 per account within 15 minutes (HTTP 429), with
-  a growing delay after each failure, so one attacker cannot lock the owner
-  out. Passwords and tokens are never logged.
+Payments can be full or partial and can use cash, UPI, bank transfer or cheque. A reference number is required except for cash. Overpayments and duplicate references are rejected. Payments are applied to the oldest unpaid credit orders first. Re-submitting the same payment form is recorded once.
 
-## Customer Portal
+The credit migration records each existing non-zero customer balance once as an opening-balance entry. It can run at startup or through:
 
-A separate website for your registered customers at `/portal` (for example
-`https://<your-app>.vercel.app/portal`). Customers browse the product list,
-build a cart, send orders and follow their own orders and invoices. It uses
-the same products, orders, invoices and credit records as the admin panel,
-and keeps working when WhatsApp is unavailable, as long as the backend and
-MongoDB are running.
-
-**Giving a customer access** (there is no public sign-up):
-
-1. **Customers** > open the customer > **Customer Portal** tab.
-2. Enter their email address. Tick "Allow sign-in with their registered
-   WhatsApp number" only if you have confirmed the number is theirs.
-3. **Create invitation link**, then **Copy link** and send it to the
-   customer. The link works once and expires after 72 hours
-   (`PORTAL_INVITE_TTL_HOURS`). Only a hash of it is stored.
-4. The customer opens the link, sets a password (10+ characters) and signs in.
-
-From the same tab you can create a password reset link, **Sign out all
-devices**, or **Suspend access** (the customer is signed out at once; their
-records are kept). You never see the customer's password.
-
-**What customers can see** is set in **Settings > Customer Portal**: whether
-they can order, see prices, see stock (only "In stock / Low stock / Out of
-stock" by default, exact quantities, or nothing), download invoices, and see
-their own balance and payments (off by default).
-
-**Portal orders** go through the same checks as WhatsApp orders (current
-price from the product list, stock, credit, order numbers, approval). They
-appear in **Orders** marked "Customer Portal" and wait for your approval. The
-same cart sent twice (double click, refresh) creates one order. No WhatsApp
-conversation is created for them. When you approve or reject a portal order,
-a WhatsApp message is attempted if Twilio is configured; if it fails the
-order is not affected and the customer sees the status in the portal.
-
-Customers can ask to cancel or change an order that is not yet approved. The
-request shows on the order in **Orders**; you can cancel the order, mark the
-request as handled or decline it. Approved orders cannot be changed online.
-
-Every portal API uses the signed-in customer from the session; customer ids
-in a request are ignored, and another customer's order or invoice is
-reported as not found.
-
-## How product matching works
-
-For each product the customer asks for, the backend compares the request with
-**every** product, including ones not available for ordering:
-
-1. **Exact:** product name, Product Code (with or without dashes or spaces,
-   also when written next to the description as in purchase orders), or one
-   of the product's other names (aliases, including local-language names).
-2. **Normalised:** case, punctuation and spacing ignored; plural and singular
-   treated the same (`bags` = `bag`); common short forms and spellings
-   (`ltr` = `l`, `1 kg` = `1kg`, `daal` = `dal`, `chawal` = `rice`); small
-   typing mistakes (`basmathi`); words in any order. Most of the customer's
-   words must match, so "rock salt" is not taken as "Tata Salt".
-3. **Meaning-based (embeddings):** used for products whose search index is
-   ready. If the AI service is down, steps 1 and 2 still work.
-4. **Brand, pack size and unit are checked after** the product is identified,
-   so a wrong brand never hides the product.
-
-Results:
-
-| Result | What the customer is told |
-| --- | --- |
-| One clear match | The product is used (typed orders go to approval; media orders ask to CONFIRM) |
-| Several similar products | A numbered list to choose from |
-| Same product, different brand or pack size | "We don't have X in that brand/size. We do have: ..." |
-| Same product, different unit | "X is sold per bag. How many bags do you need?" |
-| Product not available for ordering | "Sorry, X is not available for ordering right now." |
-| Nothing relevant | "I could not find a catalogue product for ..." |
-
-A product is only chosen automatically when the name match is strong
-(`PRODUCT_AUTO_SELECT_SCORE`, default 0.9) and clearly ahead of the next one
-(`PRODUCT_AMBIGUITY_GAP`, default 0.12). Meaning-only matches go through the
-AI ranker, which can only pick from the products found.
-
-**Admin review.** In **Customer Messages**, each requested product shows what
-the customer wrote and why it was or was not matched, in plain language. For
-"No Suitable Product Found" and "Product Needs Confirmation" lines, **Choose
-product** lets you pick the right catalogue product and, optionally, remember
-the customer's wording as another name for it (refused if it is already a
-name of a different product). The customer then gets the updated summary and
-must reply CONFIRM; stock, credit and your approval still apply.
-
-**Product search index.** Adding or editing a product updates its search
-index straight away (one attempt). Products that could not be updated are
-retried by a background job every 5 minutes. **Products & Stock** shows each
-product's **Product Search Status**, and **Refresh Product Search** updates
-all products on demand. Customers can always find products by name, even
-while the index is updating.
-
-## WhatsApp account questions
-
-Customers can ask about their own orders and account. The customer is always
-the authenticated WhatsApp sender, and every value in the reply is read from
-MongoDB by the backend. Qwen only classifies the question; it never supplies
-an amount, status or date.
-
-| Customer asks | Intent | Reply contains |
-| --- | --- | --- |
-| "What is my order status?", "Where is my order?", "Show my latest order", "What happened to order ORD-2026-0001?" | `CHECK_ORDER_STATUS` | Order number, products and quantities, total, status, payment status, hold or rejection reason, due amount and date. With several open orders, the customer is asked which one. |
-| "How much do I owe?", "How much credit is available?" | `CHECK_CREDIT` | Credit limit, outstanding balance, available credit |
-| "When is my payment due?", "Can I pay part of my bill?" | `CHECK_PAYMENT_DUE` | Outstanding balance, next due date, overdue amount |
-
-Status and account questions take priority over an open product
-clarification, and they still work if the AI service is unavailable.
-
-## Credit sales and payments
-
-- **Credit profile** (Customers > customer > Credit profile): credit
-  enabled, credit limit, payment terms in days and account status. A
-  customer with credit disabled or a zero limit is never given credit
-  automatically; the order is held and the customer is told why.
-- **Order approval**: the admin chooses how the sale is paid. *Credit* adds
-  the total to the outstanding balance after re-checking available credit, and
-  sets a due date from the payment terms. *Cash, UPI, bank transfer* or
-  *cheque* records the order as paid and leaves credit untouched. An admin can
-  approve an over-limit credit sale only by recording a reason; it is stored on
-  the order and in the ledger.
-- **Payments** (Record payment): full or partial; cash, UPI, bank transfer or
-  cheque; reference number (required except for cash), payment date and notes.
-  Overpayments are rejected. A reference already recorded for the customer is
-  rejected, and resubmitting the same form is recorded once. Payments are
-  applied to the oldest unpaid credit orders first.
-- **Ledger** (`credit_transactions` collection): every opening balance,
-  credit sale, payment, adjustment and reversal, with order number, date and
-  the admin who recorded it. `Customer.outstandingAmount` is kept as a
-  synchronized snapshot of the ledger total, and the customer screen warns if
-  the two ever differ. Balance changes happen only through ledger entries.
-- **Migration**: on startup (or `npm run migrate:credit`), each customer's
-  existing non-zero `outstandingAmount` is recorded once as an opening-balance
-  entry. Running it again creates nothing, and balances are never reset.
-
-## Tests and checks
-
-Automated tests never send WhatsApp messages and never call paid SIE models;
-WhatsApp and AI calls are test doubles.
-
-```bat
-:: Backend unit and route tests
+```cmd
 cd backend
-npm test
-
-:: AI service tests (the 3 real-FFmpeg audio tests are skipped if FFmpeg is missing)
-cd ..\ai-service
-.venv\Scripts\python.exe -m unittest discover -s tests -v
-
-:: Dashboard production build
-cd ..\frontend
-npm run build
+npm run migrate:credit
 ```
 
-To run the AI-service tests with a specific FFmpeg binary:
+The migration is safe to repeat and does not reset balances.
 
-```bat
+### WhatsApp account questions
+
+Customers can ask about their own order status, credit balance and payment due date. The authenticated WhatsApp sender determines whose records are queried. The backend reads the values from MongoDB; the language model classifies the question but does not supply account amounts, statuses or dates. These account questions take priority over an open product clarification and continue to work when the AI service is unavailable.
+
+---
+
+## WhatsApp setup
+
+The recommended local integration is the **Twilio WhatsApp Sandbox**. The Meta Cloud API webhook remains available as a separate optional integration, but media processing through that optional Meta webhook is not implemented; the media pipeline is built for Twilio.
+
+### Connect the Twilio Sandbox
+
+1. Start the backend on port `5000` and start the ngrok tunnel to that port.
+2. Set `TWILIO_WEBHOOK_PUBLIC_URL` in `backend/.env` to the exact public URL ending in `/webhooks/twilio/whatsapp`.
+3. For Sandbox testing, set:
+
+   ```env
+   TWILIO_SANDBOX_TEST_MODE=1
+   TWILIO_SANDBOX_EXPECTED_FROM=whatsapp:+14155238886
+   TWILIO_SANDBOX_ALLOWED_TO=whatsapp:+91XXXXXXXXXX
+   ```
+
+   Replace the example recipient with each test number that has joined the Sandbox. Multiple allowlisted numbers are comma-separated.
+4. Set `TWILIO_WHATSAPP_FROM` to the configured Sandbox sender and restart the backend.
+5. In the Twilio Console, open **Messaging → Try it out → Send a WhatsApp message → Sandbox settings**. Set **When a message comes in** to the same webhook URL with method `POST`.
+6. From each test phone, send the join phrase shown in the Twilio Console to the Sandbox number.
+7. Send a test message such as `Hi` and confirm that the reply goes only to the allowlisted number.
+
+The webhook validates `X-Twilio-Signature` against the configured public URL. Keep signature validation enabled. With Sandbox test mode disabled, outbound messages from the Sandbox sender are blocked. When the manual Sandbox check is complete, set `TWILIO_SANDBOX_TEST_MODE=0` and clear the test allowlist.
+
+### Try an order
+
+| Test | Example input | Expected behavior |
+|---|---|---|
+| Text order | `I need 20 bags of basmati rice` | A new number is asked for a name. The order is then processed and appears for admin approval. |
+| Voice note | “Send me twenty bags of basmati rice and five tins of sunflower oil.” | A transcript and order summary are returned. Reply `CONFIRM` to create the pending order. |
+| Photo | A clear photo of a written or printed list | OCR extracts the list and follows the confirmation flow. |
+| PDF | A purchase-order PDF with product lines | PDF text extraction/OCR is used, followed by the confirmation flow. |
+| Correction | `Change rice to 25 bags` or `remove sunflower oil` | The draft is updated and a new summary is shown. |
+| Order status | `What is my order status?` | The customer receives their order number, items, total and status. |
+
+After confirmation, open **Orders** in the dashboard to approve or reject the order. Attachment previews, extracted text and transcripts are available under Customer Messages. Unreadable files appear under **Settings → Message Attachments**, where an admin can select **Read again**.
+
+WhatsApp allows free-form replies during the 24-hour customer-service window after an inbound message. Business-initiated messages outside that window require an approved template. The current Twilio outbound service sends free-form text, so delayed approval or rejection notifications may be rejected outside the service window.
+
+---
+
+## Testing
+
+Automated tests use test doubles for WhatsApp and AI calls. They do not send real WhatsApp messages or call paid SIE models.
+
+### Backend tests
+
+```cmd
+cd backend
+npm test
+```
+
+### AI service tests
+
+```cmd
+cd ai-service
+.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+The three tests requiring real FFmpeg audio processing are skipped when FFmpeg is missing. To specify an FFmpeg binary:
+
+```cmd
 set FFMPEG_PATH=C:\ffmpeg\bin\ffmpeg.exe
 .venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-**Live SIE check (uses a few credits):**
+### Frontend production build
 
-```bat
+```cmd
+cd frontend
+npm run build
+```
+
+### Live SIE smoke test
+
+This test uses a few model credits:
+
+```cmd
 cd ai-service
 .venv\Scripts\python.exe verify_sie_models.py --smoke-test
 ```
 
-**Legacy live integration suite** (`customerOrderResumption.integration.test.js`)
-needs a running AI service with working SIE credentials and the three
-`TEST_MONGO_*` variables for a dedicated test database. It refuses existing
-application data and never drops the database. Outbound Twilio calls use a
-test sender.
+### Legacy live integration test
 
-```bat
+The legacy `customerOrderResumption.integration.test.js` suite requires a running AI service, working SIE credentials and the three `TEST_MONGO_*` settings for a dedicated test database. It refuses databases with existing application data and never drops the database. Outbound Twilio calls use a test sender.
+
+```cmd
 cd backend
 set RUN_ORDER_WORKFLOW_INTEGRATION=1
 npm test
 set RUN_ORDER_WORKFLOW_INTEGRATION=
 ```
 
-### Order workflow tests on a dedicated MongoDB
+### Isolated workflow suite
 
-`npm run test:workflow` runs the order workflow (extraction to approval, two
-customers, stock and credit, order numbers, dashboard API) and the
-multimodal workflow (photo, voice and PDF orders through the media worker,
-confirmation and corrections, retries, recovery, retention, reports,
-invoices, reminders and audit) with WhatsApp and AI calls replaced by test
-doubles, and the Customer Portal suite (invitations, sign-in, sessions,
-rate limits, catalogue, ordering, idempotency, ownership checks, invoices,
-requests and visibility settings). The files run one after the other. It only runs when
-`RUN_ISOLATED_WORKFLOW_TESTS=1` and the `TEST_MONGO_*` variables point to an
-empty database whose name contains `test`. It refuses any other database.
+`npm run test:workflow` exercises the order workflow, multimodal media workflow and Customer Portal suite. It covers extraction through approval, multiple customers, stock and credit checks, order numbers, dashboard APIs, media retries and recovery, retention, reports, invoices, reminders, audit history, portal invitations, sessions, ordering, idempotency, ownership checks and visibility settings.
 
-```bat
+This suite runs only when `RUN_ISOLATED_WORKFLOW_TESTS=1` and `TEST_MONGO_*` point to an empty, dedicated MongoDB database whose name contains `test`. It refuses any other database. Configure `TEST_MONGO_URI`, `TEST_MONGO_EXPECTED_DATABASE` and `TEST_MONGO_ALLOWED_HOSTNAME` locally. The URI database name and hostname must exactly match the expected values. Use a separate database-scoped user with read/write access only to this workflow-test database.
+
+```cmd
 cd backend
 set RUN_ISOLATED_WORKFLOW_TESTS=1
 npm run test:workflow
 ```
 
-Run it against a **real MongoDB** test database (for example a local `mongod`
-or a separate Atlas database). Do not set `TEST_MONGO_FERRETDB_COMPAT`; that
-flag exists only for a MongoDB-compatible emulator that lacks pipeline updates
-and is not evidence that production MongoDB operations work. The atomic
-order-number test is skipped under that flag.
+The suite takes an ownership lock, clears only its known application collections, removes its test data at teardown and never drops the database. A stale lock or existing data causes the test to stop for manual cleanup. Do not set `TEST_MONGO_FERRETDB_COMPAT` when validating behavior against real MongoDB; that flag is only for a compatible emulator and skips the atomic order-number test.
+
+---
+
+## Deployment
+
+The supported deployment layout is a static React dashboard on Vercel, an Express backend on Render and a FastAPI AI service on Render. MongoDB Atlas stores application data.
+
+```mermaid
+flowchart LR
+    Browser[Browser] --> Vercel[Vercel: React dashboard]
+    Vercel --> Backend[Render: Express backend]
+    Backend --> Mongo[(MongoDB Atlas)]
+    Backend --> AI[Render: FastAPI AI service]
+    AI --> SIE[Superlinked SIE]
+    Twilio[Twilio WhatsApp] --> Backend
+```
+
+### Deploy the AI service to Render
+
+Create a Render Web Service from the repository with:
+
+| Setting | Value |
+|---|---|
+| Runtime | Python 3 |
+| Root Directory | `ai-service` |
+| Build Command | `pip install -r requirements.txt` |
+| Start Command | `uvicorn app:app --host 0.0.0.0 --port $PORT` |
+| Health Check Path | `/health` |
+| Python version | `PYTHON_VERSION=3.12.x` |
+
+Configure `AI_SERVICE_API_KEY`, `SIE_BASE_URL`, `SIE_API_KEY`, `SIE_LLM_MODEL`, `SIE_EMBEDDING_MODEL`, `SIE_OCR_MODEL` and `SIE_STT_MODEL`, plus any optional `SIE_*` and `MEDIA_*` settings that are needed.
+
+After deployment, `https://<ai-service>.onrender.com/health` should return `{"status":"ok"}`. A request to `/config` without the service key should return `401`. Confirm in the dashboard's **Settings → Automation & Connections → Advanced technical details** that the key is configured and FFmpeg is available.
+
+Render's standard Python runtime is not guaranteed to include FFmpeg. If FFmpeg is unavailable, deploy the AI service as a Docker service with FFmpeg installed (for example, `apt-get install -y ffmpeg`) or configure `FFMPEG_PATH`. Without FFmpeg, WhatsApp voice-note conversion will not work; text, photos and PDFs can still work.
+
+### Deploy the backend to Render
+
+Create a second Render Web Service from the same repository:
+
+| Setting | Value |
+|---|---|
+| Runtime | Node |
+| Root Directory | `backend` |
+| Build Command | `npm ci` |
+| Start Command | `npm start` |
+| Health Check Path | `/health` |
+
+Configure these environment variables in Render:
+
+| Variable | Value |
+|---|---|
+| `MONGODB_URI` | MongoDB Atlas connection string. Configure Atlas Network Access to allow the Render service to connect. |
+| `AI_SERVICE_URL` | `https://<ai-service>.onrender.com` (no trailing slash). |
+| `AI_SERVICE_TIMEOUT_MS`, `MEDIA_AI_TIMEOUT_MS` | `60000` and `150000` respectively for cold-start tolerance. |
+| `FRONTEND_ORIGIN` | Your Vercel URL; add `http://localhost:5173` if local development is also used. |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD_HASH`, `ADMIN_SESSION_SECRET` | Admin email, generated password hash and random session secret. |
+| `AI_SERVICE_API_KEY` | The exact same key configured on the AI service. |
+| `PORTAL_SESSION_SECRET` | Random 32+ character secret, different from the admin secret. |
+| `TRUST_PROXY_HOPS` | `1`. |
+| `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_WHATSAPP_FROM` | Twilio account and sender settings. |
+| `TWILIO_WEBHOOK_PUBLIC_URL` | `https://<backend>.onrender.com/webhooks/twilio/whatsapp`. |
+| `TWILIO_SANDBOX_TEST_MODE`, `TWILIO_SANDBOX_EXPECTED_FROM`, `TWILIO_SANDBOX_ALLOWED_TO` | Configure only when using the Sandbox. |
+| `MEDIA_STORAGE_DIR` | Optional mounted Render Disk path, such as `/var/data/media`, to persist uploaded media. |
+
+Do not set `PORT`; Render provides it. Set the Twilio Sandbox callback URL to the same `TWILIO_WEBHOOK_PUBLIC_URL` using HTTP POST.
+
+### Deploy the frontend to Vercel
+
+1. Import `ganeshgembali/order_management` as a Vercel project.
+2. Set the project configuration:
+
+   | Setting | Value |
+   |---|---|
+   | Framework Preset | Vite |
+   | Root Directory | `frontend` |
+   | Build Command | `npm run build` |
+   | Output Directory | `dist` |
+   | Install Command | `npm ci` |
+   | Production Branch | `feat/multimodal-tradeflow` |
+   | Node.js version | `22.x` |
+
+3. Add `VITE_API_BASE_URL` as an environment variable for Production (and Preview if required). Set it to `https://<backend>.onrender.com` with no trailing slash.
+4. Redeploy after changing this variable because Vite reads it at build time.
+5. Add the Vercel origin to the backend's `FRONTEND_ORIGIN` setting and restart the backend.
+
+Example:
+
+```env
+FRONTEND_ORIGIN=http://localhost:5173,https://your-app.vercel.app
+```
+
+Origins must match exactly: scheme and host, with no trailing path. Add preview URLs only when they need access.
+
+The frontend bundle contains only the public backend URL. It must not contain API keys, database URIs, Twilio credentials, passwords or SIE secrets. After sign-in, the 12-hour admin session is kept in that browser tab's `sessionStorage`.
+
+### Deployment verification
+
+- The backend `/health` endpoint returns `{"status":"ok"}`.
+- Backend logs show MongoDB connected and the media processing worker started.
+- The Vercel dashboard displays the sign-in page and admin sign-in works.
+- `https://<your-app>.vercel.app/portal` displays the customer sign-in page.
+- **Settings → Automation & Connections** shows the AI service and WhatsApp as connected and product search as ready.
+- A Sandbox text order can be submitted and appears in the admin Orders page.
+- A test customer can be invited to the portal, sign in, place an order and see it appear as **Customer Portal** in the admin Orders page.
+
+### Render and local-demo notes
+
+- Render free instances sleep after inactivity. The first request can take 30–60 seconds, which may cause the first Twilio webhook to time out. A paid instance avoids this sleep behavior.
+- A Render service's local disk is wiped on deploy and restart. Attach a Render Disk and set `MEDIA_STORAGE_DIR` to retain customer photos, voice notes and PDFs. Extracted text and orders are stored in MongoDB regardless.
+- Sessions and sign-in limits are stored in MongoDB, so they survive restarts and work across backend instances.
+- For additional isolation, run the AI service as a Render Private Service and use its internal address in `AI_SERVICE_URL`.
+- A Vercel frontend connected to a laptop through ngrok works only while the laptop, backend, AI service and ngrok are running. It is a demo arrangement, not a production deployment.
+- With a non-static ngrok URL, update `VITE_API_BASE_URL`, `TWILIO_WEBHOOK_PUBLIC_URL` and the Twilio callback URL whenever the address changes.
+- ngrok's free plan has usage limits. Requests from tools outside the dashboard may also need the `ngrok-skip-browser-warning` header.
+- While ngrok is running, the laptop backend is reachable from the internet. Use a strong admin password and rotate it after sharing a demo.
+- For production, host the backend and AI service on a server or container platform with a stable HTTPS address.
+
+---
+
+## Upgrade notes
+
+### Move from legacy token sign-in to email/password sign-in
+
+Earlier versions used `ADMIN_API_TOKEN`. To move to email/password sign-in:
+
+1. Pull the latest code and run `npm install` in `backend` if needed.
+2. Run `npm run hash-password` in `backend` and copy the printed `ADMIN_PASSWORD_HASH` value.
+3. Generate a new secret with:
+
+   ```cmd
+   node -e "console.log(require('crypto').randomBytes(48).toString('base64url'))"
+   ```
+
+4. Set `ADMIN_EMAIL`, `ADMIN_PASSWORD_HASH` and `ADMIN_SESSION_SECRET` in the backend environment.
+5. Set `ALLOW_LEGACY_ADMIN_TOKEN=0` when no remaining scripts need the old token. Remove `ADMIN_API_TOKEN` once nothing uses it.
+6. Remove the obsolete `PRODUCT_MATCH_THRESHOLD` variable. If an older configuration has `PRODUCT_AMBIGUITY_GAP=0.08`, change it to `0.12` or remove it.
+7. Restart the backend and redeploy the dashboard.
+
+### Upgrade to the Customer Portal release
+
+The portal upgrade does not intentionally delete application data. Deploy in this order:
+
+1. Generate one `AI_SERVICE_API_KEY` and configure the same value on the AI service and backend. Deploy both services together; AI extraction, semantic search and attachment features require the key on both sides.
+2. Set `PORTAL_SESSION_SECRET` on the backend. It must be at least 32 characters and different from `ADMIN_SESSION_SECRET`.
+3. Deploy the backend. Startup replaces the order index `one_order_per_source` with `one_order_per_whatsapp_message` and creates the portal/session collections: `customer_accounts`, `portal_invitations`, `portal_order_requests`, `auth_sessions` and `login_attempts`.
+4. Admins sign in again because sessions from the previous version are no longer accepted.
+5. Redeploy the Vercel dashboard. The existing `frontend/vercel.json` rewrite supports `/portal` and its pages.
+
+**Rollback warning:** after portal orders exist, the older release may fail to rebuild its `one_order_per_source` index because portal orders have no WhatsApp message. Before starting the older release, create the compatible partial index in the MongoDB shell:
+
+```javascript
+db.orders.createIndex(
+  { originalMessageId: 1, conversationId: 1 },
+  {
+    unique: true,
+    name: "one_order_per_source",
+    partialFilterExpression: { originalMessageId: { $type: "objectId" } }
+  }
+)
+```
+
+Portal orders remain in the database, but the older release cannot display their origin.
+
+---
+
+## Known limitations
+
+- **SIE model availability:** OCR, speech-to-text and vision model choices must be checked against the live SIE account before use. Run `verify_sie_models.py --catalogue` and `--estimate`.
+- **Staff roles:** only one admin account is implemented. Separate staff accounts and owner, sales, accounts and inventory roles are not implemented.
+- **Portal email delivery:** invitation and password links are copied by the admin and sent manually by the business. No email provider is built in.
+- **Stock reservation:** pending orders do not reserve stock. Stock is checked at order creation and again atomically on approval.
+- **Ledger transactions:** balance and ledger updates use conditional single-document writes with compensation, not multi-document transactions.
+- **Meta media processing:** the optional Meta Cloud API webhook does not process media. The current media pipeline is built for Twilio.
+
+---
 
 ## Troubleshooting
 
-- **MongoDB connection fails:** verify `MONGODB_URI`, network access and the
-  database user's permissions. The backend creates its indexes during
-  startup.
-- **Port already in use:** stop the old server or choose another `PORT` in
-  `backend/.env`; update the frontend API URL and webhook URL to match.
-- **Twilio returns 403:** verify the SID and auth token are from the account
-  that owns the Sandbox sender, and that `TWILIO_WEBHOOK_PUBLIC_URL` exactly
-  matches the HTTPS URL configured in Twilio.
-- **AI requests fail:** start the AI service, check its `/health` endpoint,
-  and verify the SIE endpoint, API key and model names in
-  `ai-service/.env`.
-- **Sign-in says "Sign-in isn't available right now":** the backend is missing
-  `ADMIN_EMAIL`, `ADMIN_PASSWORD_HASH` or `ADMIN_SESSION_SECRET` (32+
-  characters), or the hash was not copied completely. Fix `backend/.env` (or
-  the Render environment) and restart.
-- **"The email or password is incorrect" with the right password:** create a
-  new hash with `npm run hash-password` and replace `ADMIN_PASSWORD_HASH`.
-  If you see "Too many sign-in attempts", wait 15 minutes (the limit is
-  stored in MongoDB, so a restart does not reset it).
-- **Settings shows "The AI service refused this backend's access key":** make
-  `AI_SERVICE_API_KEY` identical on the backend and the AI service, then
-  restart both.
-- **Customer Portal says "Online ordering isn't available right now":** set
-  `PORTAL_SESSION_SECRET` (32+ characters) on the backend and restart.
-- **Customer says their link "can't be used":** it was used already, has
-  expired, or a newer link replaced it. Create a new link in the customer's
-  Customer Portal tab.
-- **Vercel dashboard says "We couldn't reach the server":** check that the laptop
-  services and ngrok are running, that `VITE_API_BASE_URL` matches the ngrok
-  URL (then redeploy), and that the Vercel domain is in `FRONTEND_ORIGIN`
-  (then restart the backend). The browser console shows a CORS error when the
-  origin is missing.
-- **Voice notes fail with `FFMPEG_UNAVAILABLE`:** install FFmpeg or set
-  `FFMPEG_PATH`, restart the AI service, then use **Read again** in
-  **Settings > Message Attachments**.
+| Problem | What to check |
+|---|---|
+| MongoDB connection fails | Verify `MONGODB_URI`, Atlas Network Access and the database user's permissions. Backend indexes are created at startup. |
+| Port already in use | Stop the old process or change `PORT` in `backend/.env`; update the frontend API URL and webhook URL if the port changes. |
+| Twilio returns 403 | Check that the SID and auth token belong to the account owning the Sandbox sender and that `TWILIO_WEBHOOK_PUBLIC_URL` exactly matches the Twilio callback URL. |
+| AI requests fail | Start the AI service, check `/health`, and verify the SIE endpoint, API key and model names. |
+| Sign-in says “Sign-in isn't available right now” | Check `ADMIN_EMAIL`, `ADMIN_PASSWORD_HASH` and `ADMIN_SESSION_SECRET` in the backend environment. The secret must be at least 32 characters. |
+| Correct password is rejected | Generate a new hash with `npm run hash-password` and replace `ADMIN_PASSWORD_HASH`. |
+| “Too many sign-in attempts” appears | Wait 15 minutes. The limit is stored in MongoDB, so restarting the backend does not reset it. |
+| AI service refuses the backend key | Make `AI_SERVICE_API_KEY` identical in `backend/.env` and `ai-service/.env`, then restart both services. |
+| Portal says online ordering is unavailable | Set a 32+ character `PORTAL_SESSION_SECRET` on the backend and restart it. |
+| Portal invitation link cannot be used | The link may have expired, already been used or been replaced by a newer link. Create a new one from the customer's Customer Portal tab. |
+| Vercel cannot reach the backend | Check that the backend is running, `VITE_API_BASE_URL` is correct and the Vercel origin is present in `FRONTEND_ORIGIN`. Redeploy after changing the frontend variable and restart the backend after changing CORS settings. |
+| Voice notes fail with `FFMPEG_UNAVAILABLE` | Install FFmpeg or set `FFMPEG_PATH`, restart the AI service and use **Read again** under Settings → Message Attachments. |
 
-## Security notes
+---
 
-- Never commit `.env` files, API keys, auth tokens, database URIs or generated
-  production data.
-- Keep the admin password, `ADMIN_PASSWORD_HASH`, `ADMIN_SESSION_SECRET`,
-  `PORTAL_SESSION_SECRET` and `AI_SERVICE_API_KEY` private, and use HTTPS for
-  public webhooks.
-- Changing `PORTAL_SESSION_SECRET` signs every customer out; changing
-  `ADMIN_SESSION_SECRET` signs every admin out.
+## Security
+
+- Never commit `.env` files, API keys, auth tokens, database URIs, passwords or generated production data.
+- Keep `ADMIN_PASSWORD_HASH`, `ADMIN_SESSION_SECRET`, `PORTAL_SESSION_SECRET` and `AI_SERVICE_API_KEY` private.
+- Use HTTPS for public webhooks.
 - Do not disable Twilio or Meta webhook signature validation.
+- Use a separate database and database-scoped credentials for workflow and reindex tests. Never point test commands at production data.
+- Changing `ADMIN_SESSION_SECRET` signs out admin users. Changing `PORTAL_SESSION_SECRET` signs out customer portal users.
+
+---
+
+<p align="center">
+  <strong>TradeFlow AI</strong><br />
+  Smarter ordering. Better wholesale operations.
+</p>
